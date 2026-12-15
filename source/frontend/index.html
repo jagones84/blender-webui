@@ -556,6 +556,10 @@ function maybeSelfTest(){
   setTimeout(()=>{
     try{
       const cr=renderer.domElement.getBoundingClientRect();
+      { const bb=modelCenter(); const sb=subjectBox();
+        out.dataset.debug="cam "+camera3.position.toArray().map(v=>v.toFixed(1)).join(",")+
+          " full "+(bb?bb.min.toArray().map(v=>v.toFixed(1)).join(",")+" .. "+bb.max.toArray().map(v=>v.toFixed(1)).join(","):"-")+
+          " subj "+(sb?sb.min.toArray().map(v=>v.toFixed(1)).join(",")+" .. "+sb.max.toArray().map(v=>v.toFixed(1)).join(","):"-"); }
       out.dataset.layout="canvas "+Math.round(cr.width)+"x"+Math.round(cr.height)+
         " win "+innerWidth+"x"+innerHeight+
         " w% "+(100*cr.width/innerWidth).toFixed(1)+
@@ -586,7 +590,7 @@ function maybeSelfTest(){
           " -> "+after.toArray().map(v=>v.toFixed(2)).join(",")+
           " hit "+hitPoint.toArray().map(v=>v.toFixed(2)).join(",")+
           " dist "+dBefore.toFixed(3)+" -> "+dAfter.toFixed(3);
-      },900);
+      },2500);
     }catch(err){ out.textContent="SELFTEST ERROR: "+err.message; }
   },600);
 }
