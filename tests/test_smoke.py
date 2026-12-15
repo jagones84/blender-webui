@@ -65,6 +65,10 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("touch-action:none", html)
         # retarget raycast only for a single active pointer (v3 bug fix)
         self.assertIn("activePointers", html)
+        # pan self-test: offset-angle metric + fit gate (azimuthal angle
+        # is frame-dependent with a Z-up camera and read phantom rotation)
+        self.assertIn("angleTo", html)
+        self.assertIn("fitDone", html)
         # gesture legend + photo mode UI
         self.assertIn('id="gesturehelp"', html)
         self.assertIn('id="photopanel"', html)
