@@ -126,3 +126,28 @@ scripts/check.sh                  # smoke test + gitleaks
 
 Repo locale, nessun remote: pubblicazione solo su decisione esplicita
 di John.
+
+## Convenzione strumento attivo (rail sinistra)
+
+I pulsanti della rail sinistra sono veri `<button data-tool="...">`
+(select, cursor, move, rotate, scale, transform, annotate, measure).
+Lo strumento armato vive in UN solo posto:
+
+- `window.__activeTool` — stringa, uno dei nomi in `TOOLS`. È la fonte di
+  verità: il viewport la legge all'"inizio
+
+## Convenzione strumento attivo (rail sinistra)
+
+I pulsanti della rail sinistra sono veri `<button data-tool="...">`
+(select, cursor, move, rotate, scale, transform, annotate, measure).
+Lo strumento armato vive in UN solo posto:
+
+- `window.__activeTool` — stringa, uno dei nomi in `TOOLS`. È la fonte di
+  verità: il viewport la legge all'inizio di ogni drag a un dito per
+  decidere cosa fa il drag (orbita / sposta / ruota / scala ...).
+- `document.body.dataset.tool` — specchio per CSS e debug.
+- `setActiveTool(name)` (anche `window.__setActiveTool`) — unico scrittore:
+  aggiorna la variabile, il dataset e lo stato visivo `.on`/`aria-pressed`.
+
+Test: `python3 tests/test_toolbar_touch.py --base http://127.0.0.1:8091`
+(tap touch reali via CDP su ogni pulsante, asserisce stato + variabile).
