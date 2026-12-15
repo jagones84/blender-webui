@@ -33,6 +33,8 @@ class LayoutTest(unittest.TestCase):
     def test_tracked_layout(self):
         for rel in ("source/backend/server.py", "source/backend/blender_op.py",
                     "source/frontend/index.html", "source/frontend/manifest.webmanifest",
+                    "source/frontend/sw.js", "source/frontend/icon-192.png",
+                    "source/frontend/icon-512.png", "source/frontend/icon-maskable-512.png",
                     "release/blender-webui.service", "examples/osprey.blend",
                     "data/.gitkeep", "outputs/.gitkeep", "scripts/install_service.sh"):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
@@ -96,6 +98,36 @@ class LayoutTest(unittest.TestCase):
         self.assertIn('"/api/build"', srv)
         self.assertIn("serve_index", srv)
         self.assertIn('"Cache-Control", "no-store"', srv)
+
+    def test_v6_pwa_installable_contract(self):
+        import json as _json
+        with open(os.path.join(ROOT, "source/frontend/manifest.webmanifest")) as f:
+            man = _json.load(f)
+        # installed next to Longrun / Trading Bot with the name "Blender"
+        self.assertEqual(man["name"], "Blender")
+        self.assertEqual(man["short_name"], "Blender")
+        self.assertEqual(man["display"], "standalone")
+        self.assertEqual(man["start_url"], "/")
+        sizes = {i["sizes"] for i in man["icons"]}
+        self.assertIn("192x192", sizes)
+        self.assertIn("512x512", sizes)
+        self.assertTrue(any("maskable" in (i.get("purpose") or "")
+                            for i in man["icons"]))
+        # service worker: exists, has a fetch handler, network-first so it
+        # can never pin a stale version (cache = offline shell fallback)
+        with open(os.path.join(ROOT, "source/frontend/sw.js")) as f:
+            sw = f.read()
+        self.assertIn("NETWORK-FIRST", sw)
+        self.assertIn('addEventListener("fetch"', sw)
+        self.assertIn("skipWaiting", sw)
+        self.assertIn("clients.claim", sw)
+        # page registers it at root scope; server serves it at /sw.js
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        self.assertIn('register("/sw.js")', html)
+        with open(os.path.join(ROOT, "source/backend/server.py")) as f:
+            srv = f.read()
+        self.assertIn('"/sw.js"', srv)
 
     def test_gitignore_covers_runtime(self):
         with open(os.path.join(ROOT, ".gitignore")) as f:
