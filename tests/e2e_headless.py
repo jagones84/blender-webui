@@ -1,0 +1,491 @@
+#!/usr/bin/env python3
+"""Blender Web UI - headless end-to-end suite (CDP, no third-party deps).
+
+Drives the REAL web UI in headless Chrome (--use-angle=swiftshader so WebGL
+works; --disable-gpu would give a black canvas and false failures), mobile
+viewport 412x915 with touch emulation + desktop 1600x900. Every visual
+assertion is backed by a screenshot whose pixels are analysed here (pure
+python PNG decoder): "model visible" = a meaningful fraction of the
+viewport region differs from the flat background.
+
+Usage:  python3 tests/e2e_headless.py [--base http://127.0.0.1:8082]
+Env:    E2E_SHOTS=/tmp/bw-e2e-shots  E2E_PORT=9223
+Exit code 0 only if every test passes.
+"""
+import argparse, asyncio, base64, json, math, os, struct, subprocess, sys, time
+import urllib.request, zlib
+
+import websockets
+
+SHOTS = os.environ.get("E2E_SHOTS", "/tmp/bw-e2e-shots")
+PORT = int(os.environ.get("E2E_PORT", "9223"))
+RESULTS = []
+
+
+def report(name, ok, detail=""):
+    RESULTS.append((name, ok, detail))
+    print(("PASS " if ok else "FAIL ") + name + (" :: " + detail if detail else ""),
+          flush=True)
+
+
+# ---------------------------------------------------------------- PNG ----
+def png_pixels(path):
+    """Decode a PNG (Chrome screenshots: 8-bit RGB/RGBA, no interlace)."""
+    data = open(path, "rb").read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, idat, plte = 8, b"", None
+    w = h = depth = ctype = None
+    while pos < len(data):
+        ln, typ = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + ln]
+        if typ == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat += chunk
+        elif typ == b"PLTE":
+            plte = chunk
+        pos += 12 + ln
+    raw = zlib.decompress(idat)
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    stride = w * ch
+    out = bytearray(w * h * ch)
+    prev = bytearray(stride)
+    p = 0
+    for y in range(h):
+        f = raw[p]; p += 1
+        line = bytearray(raw[p:p + stride]); p += stride
+        if f == 1:
+            for i in range(ch, stride):
+                line[i] = (line[i] + line[i - ch]) & 0xFF
+        elif f == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif f == 3:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif f == 4:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                b = prev[i]
+                c = prev[i - ch] if i >= ch else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        out[y * stride:(y + 1) * stride] = line
+        prev = line
+    return w, h, ch, out
+
+
+def content_fraction(path, region=(0.15, 0.20, 0.95, 0.92)):
+    """Fraction of pixels in region far from the region's corner colour."""
+    w, h, ch, px = png_pixels(path)
+    x0, y0, x1, y1 = (int(w * region[0]), int(h * region[1]),
+                      int(w * region[2]), int(h * region[3]))
+    def at(x, y):
+        i = (y * w + x) * ch
+        return px[i], px[i + 1], px[i + 2]
+    bg = at(x0 + 2, y0 + 2)
+    tot = diff = 0
+    step = 3
+    for y in range(y0, y1, step):
+        for x in range(x0, x1, step):
+            r, g, b = at(x, y)
+            tot += 1
+            if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 60:
+                diff += 1
+    return diff / max(tot, 1)
+
+
+def files_differ(pa, pb):
+    a, b = open(pa, "rb").read(), open(pb, "rb").read()
+    if a == b:
+        return 0.0
+    wa, ha, ca, xa = png_pixels(pa)
+    wb, hb, cb, xb = png_pixels(pb)
+    if (wa, ha) != (wb, hb):
+        return 1.0
+    tot = diff = 0
+    step = 4 * wa  # sample every 4th row
+    for off in range(0, len(xa), step):
+        row_a, row_b = xa[off:off + wa * ca], xb[off:off + wa * cb]
+        for i in range(0, min(len(row_a), len(row_b)), 12):
+            tot += 1
+            if abs(row_a[i] - row_b[i]) > 18:
+                diff += 1
+    return diff / max(tot, 1)
+
+
+# ---------------------------------------------------------------- CDP ----
+class CDP:
+    def __init__(self):
+        self.ws = None; self._id = 0; self._pending = {}
+        self.console_errors = []; self._task = None
+
+    async def connect(self):
+        for _ in range(80):
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{PORT}/json/list", timeout=2) as r:
+                    targets = json.load(r)
+                break
+            except Exception:
+                await asyncio.sleep(0.5)
+        page = next(t for t in targets if t.get("type") == "page")
+        self.ws = await websockets.connect(page["webSocketDebuggerUrl"],
+                                           max_size=64 * 1024 * 1024)
+        self._task = asyncio.ensure_future(self._reader())
+
+    async def _reader(self):
+        async for raw in self.ws:
+            msg = json.loads(raw)
+            if "id" in msg and msg["id"] in self._pending:
+                self._pending.pop(msg["id"]).set_result(msg)
+            elif msg.get("method") == "Runtime.exceptionThrown":
+                d = msg["params"]["exceptionDetails"]
+                self.console_errors.append(
+                    (d.get("exception", {}).get("description") or d.get("text", ""))[:200])
+            elif msg.get("method") == "Log.entryAdded":
+                e = msg["params"]["entry"]
+                if e.get("level") == "error":
+                    self.console_errors.append(e.get("text", "")[:200])
+
+    async def send(self, method, **params):
+        self._id += 1
+        fut = asyncio.get_event_loop().create_future()
+        self._pending[self._id] = fut
+        await self.ws.send(json.dumps({"id": self._id, "method": method, "params": params}))
+        r = await fut
+        if "error" in r:
+            raise RuntimeError(f"{method}: {r['error']}")
+        return r.get("result", {})
+
+    async def eval(self, expr, await_promise=False):
+        r = await self.send("Runtime.evaluate", expression=expr,
+                            returnByValue=True, awaitPromise=await_promise)
+        if "exceptionDetails" in r:
+            d = r["exceptionDetails"]
+            raise RuntimeError("JS: " + (d.get("exception", {}).get("description")
+                                         or d.get("text", ""))[:300])
+        return r.get("result", {}).get("value")
+
+    async def wait_for(self, expr, timeout=60, step=0.5):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                if await self.eval(expr):
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(step)
+        return False
+
+    async def shot(self, name):
+        path = os.path.join(SHOTS, name + ".png")
+        r = await self.send("Page.captureScreenshot", format="png")
+        with open(path, "wb") as fh:
+            fh.write(base64.b64decode(r["data"]))
+        return path
+
+    async def touch(self, kind, points):
+        tp = [{"x": x, "y": y, "id": i, "radiusX": 12, "radiusY": 12, "force": 1}
+              for (x, y, i) in points]
+        await self.send("Input.dispatchTouchEvent", type=kind, touchPoints=tp)
+
+    async def drag1(self, x0, y0, x1, y1, steps=12):
+        await self.touch("touchStart", [(x0, y0, 1)])
+        for k in range(1, steps + 1):
+            await self.touch("touchMove", [(x0 + (x1 - x0) * k / steps,
+                                            y0 + (y1 - y0) * k / steps, 1)])
+            await asyncio.sleep(0.03)
+        await self.touch("touchEnd", [])
+
+    async def drag2(self, a0, a1, b0, b1, steps=12):
+        await self.touch("touchStart", [a0 + (1,), b0 + (2,)])
+        for k in range(1, steps + 1):
+            pa = (a0[0] + (a1[0] - a0[0]) * k / steps, a0[1] + (a1[1] - a0[1]) * k / steps, 1)
+            pb = (b0[0] + (b1[0] - b0[0]) * k / steps, b0[1] + (b1[1] - b0[1]) * k / steps, 2)
+            await self.touch("touchMove", [pa, pb])
+            await asyncio.sleep(0.03)
+        await self.touch("touchEnd", [])
+
+    async def close(self):
+        if self._task:
+            self._task.cancel()
+        if self.ws:
+            await self.ws.close()
+
+
+async def cam_state(c):
+    return await c.eval("""(() => { const b = window.__bwui; if (!b) return null;
+      const p = b.camera3.position, t = b.controls.target;
+      return {pos: [p.x, p.y, p.z], tgt: [t.x, t.y, t.z],
+              dist: p.distanceTo(t), meshes: b.meshCount}; })()""")
+
+
+def azimuth(cs):
+    dx = cs["pos"][0] - cs["tgt"][0]
+    dy = cs["pos"][1] - cs["tgt"][1]
+    return math.atan2(dy, dx)
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8082")
+    args = ap.parse_args()
+    os.makedirs(SHOTS, exist_ok=True)
+    profile = "/tmp/bw-e2e-profile"
+    proc = subprocess.Popen(
+        ["google-chrome", "--headless=new", f"--remote-debugging-port={PORT}",
+         "--remote-debugging-address=127.0.0.1", "--use-angle=swiftshader",
+         "--no-sandbox", "--disable-dev-shm-usage",
+         f"--user-data-dir={profile}", "--window-size=412,915", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    c = CDP()
+    try:
+        await c.connect()
+        await c.send("Page.enable"); await c.send("Runtime.enable")
+        await c.send("Log.enable"); await c.send("DOM.enable")
+        await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
+                     deviceScaleFactor=2, mobile=True)
+        await c.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+
+        # ---- 1. page load, model visible --------------------------------
+        await c.send("Page.navigate", url=args.base + "/")
+        ok = await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        await asyncio.sleep(2.5)
+        s1 = await c.shot("01_load_mobile")
+        cf = content_fraction(s1)
+        report("1 load mobile: model visible", bool(ok) and cf > 0.02,
+               f"meshes={await c.eval('window.__bwui.meshCount')} content={cf:.3f} "
+               f"console_errors={len(c.console_errors)} {c.console_errors[:2]}")
+
+        # ---- 2. gestures -------------------------------------------------
+        cs0 = await cam_state(c)
+        await c.drag1(206, 520, 110, 520)
+        await asyncio.sleep(1.2)
+        cs1 = await cam_state(c)
+        s2 = await c.shot("02_rotate")
+        d = files_differ(s1, s2)
+        report("2a 1-finger rotate", d > 0.01 and abs(azimuth(cs1) - azimuth(cs0)) > 0.05,
+               f"pixel_diff={d:.3f} azimuth {azimuth(cs0):.2f}->{azimuth(cs1):.2f}")
+        # pan: two fingers moving together
+        await c.drag2((160, 480), (230, 480), (260, 560), (330, 560))
+        await asyncio.sleep(1.2)
+        cs2 = await cam_state(c)
+        tgt_move = math.dist(cs2["tgt"], cs1["tgt"])
+        az_drift = abs(azimuth(cs2) - azimuth(cs1))
+        report("2b 2-finger pan", tgt_move > 0.05 and az_drift < 0.06,
+               f"target_moved={tgt_move:.3f} azimuth_drift={az_drift:.4f}")
+        # pinch out = zoom in
+        await c.drag2((180, 500), (140, 470), (240, 540), (290, 580))
+        await asyncio.sleep(1.2)
+        cs3 = await cam_state(c)
+        report("2c pinch zoom", cs3["dist"] < cs2["dist"] * 0.92,
+               f"dist {cs2['dist']:.2f} -> {cs3['dist']:.2f}")
+        # zoom to fit / reset
+        await c.eval("document.querySelector('#fitbtn').click()")
+        await asyncio.sleep(1.5)
+        s2b = await c.shot("02b_fit")
+        report("2d zoom-to-fit: model framed", content_fraction(s2b) > 0.02,
+               f"content={content_fraction(s2b):.3f}")
+
+        # ---- 3. panels open/close keep the model -------------------------
+        for pid, label in [("paneltoggle", "drawer")]:
+            await c.eval(f"document.querySelector('#{pid}').click()")
+            await asyncio.sleep(0.8)
+            opened = await c.eval("document.querySelector('#sidepanel').classList.contains('open')")
+            await c.eval(f"document.querySelector('#{pid}').click()")
+            await asyncio.sleep(0.8)
+            mc = await c.eval("window.__bwui.meshCount")
+            s3 = await c.shot("03_panels")
+            report(f"3 panels open/close ({label})", opened and mc > 50
+                   and content_fraction(s3) > 0.02,
+                   f"opened={opened} meshes={mc} content={content_fraction(s3):.3f}")
+
+        # ---- 4. outliner: select, eye, isolate, show all -----------------
+        await c.eval("document.querySelector('#paneltoggle').click()")
+        await asyncio.sleep(0.8)
+        await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
+          const r=rows.find(x=>x.textContent.includes('Fuselage')); if(r) r.click(); })()""")
+        await asyncio.sleep(0.5)
+        sel = await c.eval("window.__bwui ? (window.__selectedName || null) : null")
+        # eye toggle on Shelf via its eye button
+        before = await c.eval("window.__bwui.meshCount")
+        await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
+          const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
+          const b=r && r.querySelector('button'); if(b) b.click(); })()""")
+        await c.wait_for(f"window.__bwui.meshCount !== {before}", timeout=60)
+        await asyncio.sleep(1)
+        after_eye = await c.eval("window.__bwui.meshCount")
+        await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
+          const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
+          const b=r && r.querySelector('button'); if(b) b.click(); })()""")
+        await c.wait_for(f"window.__bwui.meshCount === {before}", timeout=60)
+        await asyncio.sleep(1)
+        restored = await c.eval("window.__bwui.meshCount")
+        report("4a outliner eye hide/show", after_eye < before and restored == before,
+               f"meshes {before} -> {after_eye} -> {restored}")
+        # isolate Fuselage then show all
+        await c.eval("document.querySelector('#isolatebtn').click()")
+        await c.wait_for("window.__bwui.meshCount < 20 && window.__bwui.meshCount > 0",
+                         timeout=60)
+        await asyncio.sleep(1)
+        iso = await c.eval("window.__bwui.meshCount")
+        s4 = await c.shot("04_isolate")
+        await c.eval("document.querySelector('#showallbtn').click()")
+        await c.wait_for("window.__bwui.meshCount > 50", timeout=60)
+        await asyncio.sleep(1)
+        back = await c.eval("window.__bwui.meshCount")
+        report("4b isolate + show all", 0 < iso < 20 and back > 50,
+               f"isolated meshes={iso} (content {content_fraction(s4):.3f}) restored={back}")
+
+        # ---- 5. background modes -----------------------------------------
+        okbg = True
+        for mode in ["transparent", "light", "solid", "studio"]:
+            await c.eval(f"""(() => {{ const s=document.querySelector('#bgmode');
+              s.value='{mode}'; s.dispatchEvent(new Event('change')); }})()""")
+            await asyncio.sleep(0.7)
+            sm = await c.shot(f"05_bg_{mode}")
+            if content_fraction(sm) <= 0.015:
+                okbg = False
+        await c.eval("(() => { const g=document.querySelector('#groundchk'); g.checked=false; g.dispatchEvent(new Event('change')); })()")
+        await asyncio.sleep(0.7)
+        await c.eval("(() => { const g=document.querySelector('#groundchk'); g.checked=true; g.dispatchEvent(new Event('change')); })()")
+        await asyncio.sleep(0.7)
+        report("5 background modes + ground toggle", okbg, "model visible in all modes")
+
+        # ---- 6. actions: add/transform/color/dup/delete/undo/redo --------
+        async def api(op, params=None):
+            return await c.eval(
+                f"""fetch('/api/action', {{method:'POST', headers:{{'Content-Type':'application/json'}},
+                    body: JSON.stringify({{op:'{op}', params:{json.dumps(params or {})}}})}})
+                    .then(r=>r.json())""", await_promise=True)
+        st0 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
+                           await_promise=True)
+        await c.eval("(() => { const k=document.querySelector('#primkind'); if(k) k.value='cube'; })()")
+        j = await api("add_primitive", {"kind": "cube"})
+        created = j.get("created")
+        await c.wait_for("window.__bwui.meshCount > 100", timeout=60)
+        await api("transform", {"name": created, "location": [3, 0, 2]})
+        j = await api("set_material", {"name": created, "color": "#ff0000"})
+        mat_ok = "#ff0000" in json.dumps(j).lower() or "1.0, 0.0, 0.0" in json.dumps(j) \
+            or '"color": [1.0, 0.0, 0.0]' in json.dumps(j) or '"color":[1.0,0.0,0.0]' in json.dumps(j)
+        j = await api("duplicate", {"name": created})
+        dup = j.get("created")
+        st1 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
+                           await_promise=True)
+        await api("delete", {"name": dup})
+        await api("delete", {"name": created})
+        st2 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
+                           await_promise=True)
+        await c.eval("document.querySelector('#undo').click()")
+        await asyncio.sleep(6)
+        st3 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
+                           await_promise=True)
+        await c.eval("document.querySelector('#redo').click()")
+        await asyncio.sleep(6)
+        st4 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
+                           await_promise=True)
+        report("6 actions add/transform/color/dup/delete/undo/redo",
+               st1 == st0 + 2 and st2 == st0 and st3 == st0 + 1 and st4 == st0 and mat_ok,
+               f"counts {st0}->{st1}->{st2} undo->{st3} redo->{st4} material_ok={mat_ok}")
+
+        # ---- 7. PHOTO FLOW REGRESSION ------------------------------------
+        await c.eval("document.querySelector('#drawertoggle') ? null : null")
+        doc = await c.send("DOM.getDocument", depth=1)
+        root = doc["root"]["nodeId"]
+        q = await c.send("DOM.querySelector", nodeId=root, selector="#photofile")
+        test_img = "/home/jagones/Repositories/MyRepos/blender-webui/outputs/render.png"
+        await c.send("DOM.setFileInputFiles", files=[test_img], nodeId=q["nodeId"])
+        await asyncio.sleep(1.5)
+        prev_shown = await c.eval("getComputedStyle(document.querySelector('#photopreview')).display")
+        await c.eval("document.querySelector('#photosubmit').click()")
+        job_ok = await c.wait_for(
+            "document.querySelector('#photojobs') && /pending|in coda|queue/i.test(document.querySelector('#photojobs').textContent)",
+            timeout=40)
+        await asyncio.sleep(1)
+        # back to the 3D model, exactly like John did
+        await c.eval("document.querySelector('#show3d').click()")
+        await asyncio.sleep(1.5)
+        mc = await c.eval("window.__bwui.meshCount")
+        s7 = await c.shot("07_photo_back_to_3d")
+        cf7 = content_fraction(s7)
+        report("7 PHOTO REGRESSION: model still visible after photo submit",
+               job_ok and mc > 50 and cf7 > 0.02,
+               f"preview={prev_shown} job_listed={job_ok} meshes={mc} content={cf7:.3f}")
+
+        # ---- 8. scene switch ----------------------------------------------
+        await api("save_copy", {"name": "e2e_copy.blend"})
+        await c.eval("fetch('/api/scenes').then(r=>r.json()).then(()=>{})", await_promise=True)
+        await c.eval("location.reload()")
+        await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        await asyncio.sleep(2)
+        await c.eval("""(() => { const s=document.querySelector('#sceneselect');
+          s.value='e2e_copy.blend'; })()""")
+        await c.eval("document.querySelector('#openscene').click()")
+        await c.wait_for("window.__bwui.meshCount > 50", timeout=90)
+        await asyncio.sleep(1.5)
+        mc_a = await c.eval("window.__bwui.meshCount")
+        await c.eval("""(() => { const s=document.querySelector('#sceneselect');
+          s.value='osprey.blend'; })()""")
+        await c.eval("document.querySelector('#openscene').click()")
+        await c.wait_for("window.__bwui.meshCount > 50", timeout=90)
+        await asyncio.sleep(1.5)
+        mc_b = await c.eval("window.__bwui.meshCount")
+        s8 = await c.shot("08_scene_back")
+        report("8 scene switch forth/back", mc_a > 50 and mc_b > 50
+               and content_fraction(s8) > 0.02, f"copy meshes={mc_a} osprey meshes={mc_b}")
+
+        # ---- 9. render -----------------------------------------------------
+        await c.eval("document.querySelector('#renderbtn').click()")
+        rok = await c.wait_for(
+            "(() => { const i=document.querySelector('#renderimg'); return i && i.style.display!=='none' && i.naturalWidth>0; })()",
+            timeout=600)
+        await asyncio.sleep(1)
+        s9 = await c.shot("09_render")
+        await c.eval("document.querySelector('#show3d').click()")
+        await asyncio.sleep(1.5)
+        mc9 = await c.eval("window.__bwui.meshCount")
+        report("9 render PNG shown, back to 3D", bool(rok) and mc9 > 50,
+               f"render_shown={rok} meshes_after={mc9}")
+
+        # ---- 10. reload ----------------------------------------------------
+        await c.send("Page.reload")
+        ok10 = await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        await asyncio.sleep(2.5)
+        s10 = await c.shot("10_reload")
+        report("10 reload: model back", bool(ok10) and content_fraction(s10) > 0.02,
+               f"content={content_fraction(s10):.3f}")
+
+        # ---- 11. desktop reduced -------------------------------------------
+        await c.send("Emulation.setDeviceMetricsOverride", width=1600, height=900,
+                     deviceScaleFactor=1, mobile=False)
+        await c.send("Page.reload")
+        ok11 = await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        await asyncio.sleep(2.5)
+        s11 = await c.shot("11_desktop")
+        await c.eval("document.querySelector('#paneltoggle').click()")
+        await asyncio.sleep(0.8)
+        await c.eval("document.querySelector('#paneltoggle').click()")
+        await asyncio.sleep(0.8)
+        mc11 = await c.eval("window.__bwui.meshCount")
+        report("11 desktop load + panels", bool(ok11) and mc11 > 50
+               and content_fraction(s11) > 0.02,
+               f"content={content_fraction(s11):.3f} meshes={mc11}")
+        report("console errors total", len(c.console_errors) == 0,
+               f"{len(c.console_errors)} {c.console_errors[:3]}")
+    finally:
+        try:
+            await c.close()
+        except Exception:
+            pass
+        proc.terminate()
+
+    fails = [r for r in RESULTS if not r[1]]
+    print(f"\n== E2E SUMMARY: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS ==")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
