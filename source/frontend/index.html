@@ -496,6 +496,7 @@ function subjectBox(){
   });
   return (found && !box.isEmpty())?box:null;
 }
+let fitDone=false;
 function fitView(){
   const full=modelCenter(); if(!full) return;
   const box=subjectBox()||full;
@@ -518,6 +519,7 @@ function fitView(){
   shadowPlane.rotation.x=-Math.PI/2; shadowPlane.position.y=0.001;
   sun.target.position.copy(center); scene3.add(sun.target);
   updateSelBox();
+  fitDone=true;
 }
 $("fitbtn").onclick=fitView;
 $("resetbtn").onclick=fitView;
@@ -661,7 +663,11 @@ function maybeSelfTest(){
 }
 /* pan self-test (?selftest=pan): due dita trascinate insieme della
    stessa quantita' (distanza invariata) devono fare PAN puro: camera e
-   target si spostano, l'angolo azimutale resta, nessun retarget. */
+   target si spostano della stessa quantita', la direzione di vista
+   (offset camera-target) NON ruota, nessun retarget raycast.
+   Nota: come metrica non si usa getAzimuthalAngle — con camera Z-up il
+   suo stato sferico interno e' frame-dependent e leggeva 92 gradi di
+   rotazione fantasma su un pan matematicamente puro (offset identico). */
 let panTestDone=false;
 function maybePanTest(){
   if(panTestDone || selfTestDone) return;
@@ -671,12 +677,24 @@ function maybePanTest(){
   out.style.cssText="position:absolute;left:8px;top:8px;z-index:99;background:#000;color:#0f0;padding:6px;font:12px monospace";
   document.body.append(out);
   const t0p=Date.now();
-  const waitIv=setInterval(()=>{ if(!model && Date.now()-t0p<25000) return; clearInterval(waitIv);
+  let lastPose=null, stableN=0;
+  const waitIv=setInterval(()=>{
+    if(!model){ if(Date.now()-t0p<25000) return; }
+    else{
+      /* attendi che fitView sia atterrato (lands dopo un fetch di stato
+         che fa girare Blender headless: secondi) e posa quieta, cosi'
+         lo snap iniziale non contamina la misura */
+      const pose=camera3.position.toArray().concat(controls.target.toArray());
+      if(fitDone && lastPose && pose.every((v,i)=>Math.abs(v-lastPose[i])<1e-4)) stableN++;
+      else stableN=0;
+      lastPose=pose;
+      if(stableN<3 && Date.now()-t0p<25000) return;
+    }
+    clearInterval(waitIv);
     try{
       if(!model){ out.textContent="PANTEST SKIP: nessun modello"; return; }
       const el=renderer.domElement, r=el.getBoundingClientRect();
       el.setPointerCapture=()=>{}; el.releasePointerCapture=()=>{};
-      const az0=controls.getAzimuthalAngle();
       const cam0=camera3.position.clone(), tgt0=controls.target.clone();
       const cx=r.left+r.width*0.5, cy=r.top+r.height*0.5;
       function pev(type,id,x,y){ el.dispatchEvent(new PointerEvent(type,
@@ -687,12 +705,14 @@ function maybePanTest(){
       let n=0;
       const iv=setInterval(()=>{ controls.update(); if(++n<10) return; clearInterval(iv);
         pev("pointerup",11,cx+20,cy); pev("pointerup",12,cx+100,cy);
-        const dAz=Math.abs(controls.getAzimuthalAngle()-az0);
+        const off0=cam0.clone().sub(tgt0);
+        const off1=camera3.position.clone().sub(controls.target);
+        const dOff=off0.angleTo(off1);
         const camMoved=camera3.position.distanceTo(cam0);
         const tgtMoved=controls.target.distanceTo(tgt0);
-        const pass=dAz<0.05 && camMoved>0.01 && !retargeted;
+        const pass=dOff<0.02 && camMoved>0.01 && !retargeted;
         out.textContent=(pass?"PANTEST PASS":"PANTEST FAIL")+
-          " dAz "+dAz.toFixed(4)+" camMoved "+camMoved.toFixed(3)+
+          " offAngle "+dOff.toFixed(4)+" camMoved "+camMoved.toFixed(3)+
           " tgtMoved "+tgtMoved.toFixed(3)+" retarget "+retargeted+
           " touches ONE="+controls.touches.ONE+" TWO="+controls.touches.TWO;
       },120);
