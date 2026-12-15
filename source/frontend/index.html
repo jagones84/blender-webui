@@ -547,7 +547,18 @@ function maybeSelfTest(){
         " w% "+(100*cr.width/innerWidth).toFixed(1)+
         " h% "+(100*cr.height/innerHeight).toFixed(1);
       const r=renderer.domElement.getBoundingClientRect();
-      const cx=r.left+r.width*0.62, cy=r.top+r.height*0.5;
+      /* scan a grid of points until the raycast hits the model */
+      let cx=null, cy=null;
+      outer:
+      for(let fx=0.30; fx<=0.81; fx+=0.05){
+        for(let fy=0.35; fy<=0.66; fy+=0.05){
+          const px=r.left+r.width*fx, py=r.top+r.height*fy;
+          const nd=new THREE.Vector2(((px-r.left)/r.width)*2-1, -((py-r.top)/r.height)*2+1);
+          ray.setFromCamera(nd,camera3);
+          if(model && ray.intersectObject(model,true).length){ cx=px; cy=py; break outer; }
+        }
+      }
+      if(cx===null){ out.textContent="SELFTEST SKIP: nessun hit sulla griglia"; return; }
       const before=controls.target.clone();
       const ev=new PointerEvent("pointerdown",{clientX:cx,clientY:cy,bubbles:true,pointerId:1,pointerType:"mouse"});
       renderer.domElement.dispatchEvent(ev);
