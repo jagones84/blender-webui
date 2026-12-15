@@ -541,6 +541,11 @@ function maybeSelfTest(){
   document.body.append(out);
   setTimeout(()=>{
     try{
+      const cr=renderer.domElement.getBoundingClientRect();
+      out.dataset.layout="canvas "+Math.round(cr.width)+"x"+Math.round(cr.height)+
+        " win "+innerWidth+"x"+innerHeight+
+        " w% "+(100*cr.width/innerWidth).toFixed(1)+
+        " h% "+(100*cr.height/innerHeight).toFixed(1);
       const r=renderer.domElement.getBoundingClientRect();
       const cx=r.left+r.width*0.62, cy=r.top+r.height*0.5;
       const before=controls.target.clone();
