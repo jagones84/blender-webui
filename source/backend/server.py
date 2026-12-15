@@ -16,6 +16,7 @@ reachable headless).
 Env: BLENDER_BIN, WEBUI_PORT (default 8082), WEBUI_ROOT (repo root).
 """
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -52,6 +53,17 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "
         ".png": "image/png", ".jpg": "image/jpeg", ".glb": "model/gltf-binary",
         ".webmanifest": "application/manifest+json", ".json": "application/json",
         ".blend": "application/octet-stream", ".svg": "image/svg+xml"}
+
+def build_id():
+    """Short content hash of the page this server serves. Injected into the
+    HTML as __BUILD_ID__ and returned by /api/build, so a client running an
+    older copy of the page can detect it and force-reload itself."""
+    try:
+        with open(os.path.join(FRONTEND, "index.html"), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:10]
+    except OSError:
+        return "unknown"
+
 
 MUTATING_OPS = {
     "add_primitive", "transform", "rename", "duplicate", "delete",
@@ -278,6 +290,15 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, obj, status=200):
         self.send_bytes(json.dumps(obj).encode(), "application/json", status)
 
+    def serve_index(self):
+        p = os.path.join(FRONTEND, "index.html")
+        if not os.path.isfile(p):
+            self.send_json({"ok": False, "error": "not found: %s" % p}, 404)
+            return
+        with open(p, "rb") as f:
+            data = f.read().replace(b"__BUILD_ID__", build_id().encode())
+        self.send_bytes(data, MIME[".html"])
+
     def serve_file(self, path):
         if not os.path.isfile(path):
             self.send_json({"ok": False, "error": "not found: %s" % path}, 404)
@@ -295,7 +316,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             self.serve_file(os.path.join(FRONTEND, "icon-192.png"))
         elif path == "/" or path == "/index.html":
-            self.serve_file(os.path.join(FRONTEND, "index.html"))
+            self.serve_index()
+        elif path == "/api/build":
+            self.send_json({"ok": True, "build": build_id()})
         elif path == "/api/state":
             with LOCK:
                 r = run_blender("state")

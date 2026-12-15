@@ -7,6 +7,14 @@
 <title>Blender — Web UI</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png">
+<script>
+/* Self-heal, part 1: this app ships no service worker and the server sends
+   Cache-Control: no-store on everything, but a registration or cache left
+   on this origin by any older experiment would keep serving a stale page
+   forever. Drop both on every load; harmless when there are none. */
+if("serviceWorker" in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});}).catch(function(){});}
+if(window.caches&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}
+</script>
 <script type="importmap">
 {"imports":{
   "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -86,6 +94,7 @@
             padding:3px 11px;color:var(--dim);font-size:12px;max-width:55vw;
             overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #statuspill.ok{color:#8fd18f} #statuspill.err{color:#e08a8a}
+  #buildtag{position:absolute;left:12px;bottom:36px;z-index:9;font:10px/1.4 ui-monospace,monospace;color:var(--dim);opacity:.7}
   #hiddenbar{display:none;position:absolute;left:10px;bottom:44px;z-index:11;background:#5a3b12;
             border:1px solid #c98a2d;border-radius:999px;padding:4px 8px 4px 12px;color:#ffd9a0;
             font-size:12px;align-items:center;gap:8px}
@@ -149,6 +158,7 @@
     #drawertoggle{display:inline-flex;margin-left:auto}
     .timeline .note{display:none}
     #statuspill{bottom:44px;max-width:70vw}
+    #buildtag{bottom:72px}
     #hiddenbar{bottom:82px}
   }
 </style>
@@ -200,6 +210,7 @@
       <button class="iconbtn ghx" id="gestureclose" title="Chiudi legenda"></button>
     </div>
     <div id="statuspill">Connessione…</div>
+    <div id="buildtag">build __BUILD_ID__</div>
     <div id="hiddenbar"><span id="hiddenbartext"></span><button id="hiddenbarbtn" type="button">Mostra tutto</button></div>
     <div class="timeline">
       <span data-ic="prev"></span><span data-ic="play"></span><span data-ic="next"></span>
@@ -372,6 +383,31 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const $=id=>document.getElementById(id);
 let selected=null, busy=false, lastState=null;
+
+/* Self-heal, part 2: a page copy restored from memory (frozen tab, home-
+   screen web app resumed by the OS) never re-navigates, so no-store headers
+   alone cannot refresh it. Whenever the page becomes visible/focused, ask
+   the server for its build; on mismatch, reload once per new build. */
+const BUILD_ID="__BUILD_ID__";
+async function checkBuild(){
+  try{
+    const r=await fetch("/api/build",{cache:"no-store"});
+    const d=await r.json();
+    if(d&&d.build&&d.build!=="unknown"&&d.build!==BUILD_ID){
+      if(sessionStorage.getItem("bw_reloaded")!==d.build){
+        sessionStorage.setItem("bw_reloaded",d.build);
+        location.reload();
+      }else{
+        const t=$("buildtag");
+        if(t){t.textContent="build "+BUILD_ID+" — nuova disponibile: ricarica la pagina";t.style.color="#e08a8a";}
+      }
+    }
+  }catch(e){}
+}
+window.addEventListener("pageshow",checkBuild);
+window.addEventListener("focus",checkBuild);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkBuild();});
+checkBuild();
 
 /* --------------------------------------------------------------- icons -- */
 /* Inline SVG, Lucide-style (24x24, stroke=currentColor, stroke-width=2). */
