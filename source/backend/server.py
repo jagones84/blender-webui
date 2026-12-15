@@ -292,7 +292,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         path = unquote(u.path)
-        if path == "/" or path == "/index.html":
+        if path == "/favicon.ico":
+            self.serve_file(os.path.join(FRONTEND, "icon-192.png"))
+        elif path == "/" or path == "/index.html":
             self.serve_file(os.path.join(FRONTEND, "index.html"))
         elif path == "/api/state":
             with LOCK:

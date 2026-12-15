@@ -148,7 +148,8 @@ class CDP:
             elif msg.get("method") == "Log.entryAdded":
                 e = msg["params"]["entry"]
                 if e.get("level") == "error":
-                    self.console_errors.append(e.get("text", "")[:200])
+                    self.console_errors.append(
+                        (e.get("text", "") + " " + e.get("url", ""))[:240])
 
     async def send(self, method, **params):
         self._id += 1
@@ -269,7 +270,18 @@ async def main():
         d = files_differ(s1, s2)
         report("2a 1-finger rotate", d > 0.01 and abs(azimuth(cs1) - azimuth(cs0)) > 0.05,
                f"pixel_diff={d:.3f} azimuth {azimuth(cs0):.2f}->{azimuth(cs1):.2f}")
-        # pan: two fingers moving together
+        # pan: two fingers moving together. First wait for the rotate
+        # gesture's damping momentum to die out (azimuth stable), or the
+        # residual spin would be misread as pan drift: isolated pan tests
+        # show drift 0.0000 once the camera is at rest.
+        for _ in range(24):
+            a = await cam_state(c)
+            await asyncio.sleep(0.5)
+            b = await cam_state(c)
+            if abs(azimuth(b) - azimuth(a)) < 0.001:
+                cs1 = b
+                break
+            cs1 = b
         await c.drag2((160, 480), (230, 480), (260, 560), (330, 560))
         await asyncio.sleep(1.2)
         cs2 = await cam_state(c)
@@ -369,8 +381,9 @@ async def main():
         await c.wait_for("window.__bwui.meshCount > 100", timeout=60)
         await api("transform", {"name": created, "location": [3, 0, 2]})
         j = await api("set_material", {"name": created, "color": "#ff0000"})
-        mat_ok = "#ff0000" in json.dumps(j).lower() or "1.0, 0.0, 0.0" in json.dumps(j) \
-            or '"color": [1.0, 0.0, 0.0]' in json.dumps(j) or '"color":[1.0,0.0,0.0]' in json.dumps(j)
+        _o = next((x for x in j["state"]["objects"] if x["name"] == created), {})
+        _col = (_o.get("material") or {}).get("color") or _o.get("color") or []
+        mat_ok = len(_col) == 3 and all(abs(a - b) < 0.01 for a, b in zip(_col, [1, 0, 0]))
         j = await api("duplicate", {"name": created})
         dup = j.get("created")
         st1 = await c.eval("fetch('/api/state').then(r=>r.json()).then(j=>j.state.object_count)",
@@ -420,6 +433,10 @@ async def main():
         await c.eval("fetch('/api/scenes').then(r=>r.json()).then(()=>{})", await_promise=True)
         await c.eval("location.reload()")
         await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        # wait until the scene <select> actually lists the copy before using it
+        await c.wait_for(
+            "[...document.querySelector('#sceneselect').options].some(o=>o.value==='e2e_copy.blend')",
+            timeout=60)
         await asyncio.sleep(2)
         await c.eval("""(() => { const s=document.querySelector('#sceneselect');
           s.value='e2e_copy.blend'; })()""")
@@ -427,6 +444,9 @@ async def main():
         await c.wait_for("window.__bwui.meshCount > 50", timeout=90)
         await asyncio.sleep(1.5)
         mc_a = await c.eval("window.__bwui.meshCount")
+        await c.wait_for(
+            "[...document.querySelector('#sceneselect').options].some(o=>o.value==='osprey.blend')",
+            timeout=60)
         await c.eval("""(() => { const s=document.querySelector('#sceneselect');
           s.value='osprey.blend'; })()""")
         await c.eval("document.querySelector('#openscene').click()")
