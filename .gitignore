@@ -1,3 +1,38 @@
-runtime/
+# blender-webui .gitignore
+# Runtime working data: working scene, undo/redo snapshots, uploads,
+# job/result IPC files. Everything under data/ is regenerated at runtime.
+# EXCEPTION (explicit, tracked): examples/osprey.blend is a shipped sample
+# scene, not runtime data - it lives in examples/ and IS tracked on purpose.
+/data/*
+!/data/.gitkeep
+
+# Generated outputs: viewport glTF, render/snapshot PNGs, blender log.
+/outputs/*
+!/outputs/.gitkeep
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+venv/
+
+# Blender backup files (working .blend files live only under data/, above)
+*.blend1
+*.blend2
+
+# Logs and temp files
+*.log
+*.tmp
+
+# Secrets / local environment - never commit
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Local worktrees (superpowers using-git-worktrees)
+.worktrees/

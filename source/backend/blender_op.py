@@ -349,6 +349,7 @@ def main():
     op = job.get("op")
     p = job.get("params", {})
     runtime_dir = os.path.dirname(os.path.abspath(job_path))
+    outputs_dir = job.get("outputs_dir") or runtime_dir
     current_blend = bpy.data.filepath
     result = {"ok": True, "op": op}
     changed = False
@@ -356,7 +357,7 @@ def main():
         if op == "state":
             pass
         elif op == "export":
-            export_glb(os.path.join(runtime_dir, "current.glb"))
+            export_glb(os.path.join(outputs_dir, "current.glb"))
         elif op == "open_scene":
             src = p["path"]
             bpy.ops.wm.open_mainfile(filepath=src)
@@ -546,9 +547,9 @@ def main():
             apply_render_params(bpy.context.scene, p)
             changed = True
         elif op == "render":
-            result.update(do_render(p, runtime_dir))
+            result.update(do_render(p, outputs_dir))
         elif op == "snapshot":
-            result.update(do_snapshot(p, runtime_dir))
+            result.update(do_snapshot(p, outputs_dir))
         elif op == "save_copy":
             bpy.ops.wm.save_as_mainfile(filepath=p["path"])
             result["saved"] = p["path"]
@@ -558,7 +559,7 @@ def main():
 
         if changed:
             bpy.ops.wm.save_mainfile(filepath=current_blend)
-            export_glb(os.path.join(runtime_dir, "current.glb"))
+            export_glb(os.path.join(outputs_dir, "current.glb"))
         result["state"] = state_dump()
     except Exception as e:
         result = {"ok": False, "op": op, "error": "%s: %s" % (type(e).__name__, e)}

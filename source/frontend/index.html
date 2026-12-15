@@ -108,7 +108,7 @@
     <div class="filebox">
       <button id="undo">↩ Undo</button>
       <button id="redo">↪ Redo</button>
-      <select id="sceneselect" title="Scene nella cartella scenes/"></select>
+      <select id="sceneselect" title="Scene: esempi (examples/) e tue scene salvate (data/scenes/)"></select>
       <button id="openscene">Apri</button>
       <input type="file" id="upload" accept=".blend,.glb,.gltf,.obj,.stl" style="display:none">
       <button id="uploadbtn">⬆ Importa file</button>
@@ -636,8 +636,8 @@ $("upload").onchange=async()=>{
   finally{ setBusy(false); $("upload").value=""; }
 };
 $("savecopy").onclick=async()=>{
-  const name=prompt("Nome della copia (in scenes/):","scene_copy.blend"); if(!name) return;
-  await api("save_copy",{name}); loadScenes(); setStatus("Copia salvata in scenes/"+name,"ok"); };
+  const name=prompt("Nome della copia (in data/scenes/):","scene_copy.blend"); if(!name) return;
+  await api("save_copy",{name}); loadScenes(); setStatus("Copia salvata in data/scenes/"+name,"ok"); };
 $("paneltoggle").onclick=()=>$("sidepanel").classList.toggle("open");
 document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>{
   document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.remove("on")); w.classList.add("on"); });

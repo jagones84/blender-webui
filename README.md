@@ -10,25 +10,52 @@ scuro — e dietro pilota il **Blender vero** installato sulla macchina.
 
 ## Architettura
 
-- `backend/server.py` — server HTTP stdlib Python (nessuna dipendenza),
-  ascolta su `127.0.0.1:8082`, pubblicato in tailnet via Tailscale Serve
-  HTTPS `:8447` → https://spark-6263.tail5c24b6.ts.net:8447/
-- `backend/blender_op.py` — job runner bpy: per ogni azione il server
-  esegue `blender -b runtime/current.blend --python blender_op.py -- job
-  result`, che applica l'operazione sulla scena di lavoro, salva il
-  `.blend`, riesporta il glTF del viewport e restituisce la lista oggetti.
-  L'export glTF usa `use_visible=True`: gli oggetti nascosti (occhio
-  spento, isolati via) **non** arrivano nel viewport web, coerente con la
-  scena.
-- `frontend/index.html` — pagina singola stile editor Blender; viewport
-  **three.js** (GLTFLoader + OrbitControls, CDN jsdelivr). PWA-lite:
-  manifest + icone, "Installa app" da Chrome.
-- `scenes/` — scene apribili/importabili dalla UI. Default: `osprey.blend`
-  (il convertiplano a mattoncini ricreato dalla foto di John).
-- `runtime/` (gitignored) — scena di lavoro `current.blend`, `current.glb`,
-  `render.png`, `snapshot.png`, log dell'ultima esecuzione Blender e
-  `history/` (snapshot .blend per undo/redo, max 40).
-- `deploy/blender-webui.service` — unit systemd --user (Restart=always).
+- `source/backend/server.py` — server HTTP stdlib Python (nessuna
+  dipendenza), ascolta su `127.0.0.1:8082`, pubblicato in tailnet via
+  Tailscale Serve HTTPS `:8447` → https://spark-6263.tail5c24b6.ts.net:8447/
+- `source/backend/blender_op.py` — job runner bpy: per ogni azione il
+  server esegue `blender -b data/current.blend --python blender_op.py --
+  job result`, che applica l'operazione sulla scena di lavoro, salva il
+  `.blend`, riesporta il glTF del viewport in `outputs/` e restituisce la
+  lista oggetti. L'export glTF usa `use_visible=True`: gli oggetti
+  nascosti (occhio spento, isolati via) **non** arrivano nel viewport web,
+  coerente con la scena.
+- `source/frontend/index.html` — pagina singola stile editor Blender;
+  viewport **three.js** (GLTFLoader + OrbitControls, CDN jsdelivr).
+  PWA-lite: manifest + icone, "Installa app" da Chrome.
+- `examples/` — scene di esempio **versionate** (tracciate in Git).
+  Default: `osprey.blend`, il convertiplano a mattoncini ricreato dalla
+  foto di John. È l'unico `.blend` tracciato: eccezione esplicita e
+  documentata nel `.gitignore`.
+- `data/` (gitignored, solo `.gitkeep` tracciato) — dati runtime: scena
+  di lavoro `current.blend`, `history/` (snapshot .blend per undo/redo,
+  max 40), `uploads/`, scene salvate dall'utente in `scenes/`, file IPC
+  `job.json`/`result.json`.
+- `outputs/` (gitignored, solo `.gitkeep` tracciato) — output generati:
+  `current.glb` (viewport), `render.png`, `snapshot.png`,
+  `last_blender.log`.
+- `release/blender-webui.service` — unit systemd --user (Restart=always);
+  installazione con `scripts/install_service.sh`, pubblicazione tailnet
+  in `release/tailscale-serve.md`.
+- `tests/` — smoke test (`tests/test_smoke.py`): layout della repo +
+  API di base (`/api/state`, Outliner) contro il backend attivo.
+  Gate completo: `scripts/check.sh` (test + gitleaks).
+
+## Struttura cartelle (corrispondenza con la repo originale di Blender)
+
+La struttura replica, in scala, quella della repo open source di
+Blender (projects.blender.org/blender/blender). Mappa completa in
+[`doc/STRUCTURE.md`](doc/STRUCTURE.md):
+
+| Blender (upstream) | blender-webui | Contenuto |
+|---|---|---|
+| `source/` | `source/` | codice: `backend/` (server + job bpy), `frontend/` (UI) |
+| `scripts/` | `scripts/` | utility operative: installazione servizio, gate di verifica |
+| `tests/` | `tests/` | smoke test layout + API |
+| `doc/` | `doc/` | struttura e matrice funzioni |
+| `release/` | `release/` | unit systemd e note di pubblicazione Tailscale Serve |
+| `release/datafiles/` + dati di test | `examples/` | scene di esempio distribuite con l'app (osprey) |
+| (fuori repo: dati utente) | `data/`, `outputs/` | runtime locale, ignorati da Git come i dati utente di Blender |
 
 ## Novità v2
 
@@ -48,69 +75,22 @@ scuro — e dietro pilota il **Blender vero** installato sulla macchina.
   **render** lo sfondo è quello della scena: colore World e/o
   `film_transparent` (PNG con alpha), impostabili nel pannello Scena.
 - **Undo/Redo reali**: prima di ogni azione mutante il server fotografa
-  `current.blend` in `runtime/history/`; Undo/Redo ripristinano gli
+  `current.blend` in `data/history/`; Undo/Redo ripristinano gli
   snapshot e riesportano il viewport (contatori nella barra in alto).
 
-## Matrice funzioni (riferimento: Blender Manual ufficiale)
+## Matrice funzioni
 
-Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
+La matrice completa funzioni ufficiali → stato (fatto / non possibile via headless, e perché) e i limiti onesti sono in [`doc/FUNCTION_MATRIX.md`](doc/FUNCTION_MATRIX.md). In sintesi: verificate dal vivo via API il 2026-12-15 (52 controlli) — primitive, luci, camera, testo, trasformazioni, modificatori principali, materiali Principled, visibilità/isolamento, Eevee e Cycles GPU, snapshot viste, undo/redo. Non riproducibili via headless: Edit Mode interattivo, Sculpt, editor a nodi, animazione/keyframe, Grease Pencil, UV Editing.
 
-| Funzione ufficiale (sezione Manual) | Stato |
-|---|---|
-| Add ▸ Mesh: Cube, UV Sphere, Ico Sphere, Cylinder, Cone, Plane, Torus, Grid, Monkey | ✅ fatto |
-| Add ▸ Text, Empty, Camera | ✅ fatto |
-| Add ▸ Light: Point, Sun, Spot, Area | ✅ fatto |
-| Object ▸ Rename, Duplicate, Delete | ✅ fatto |
-| Object ▸ Select All / Deselect All | ✅ fatto |
-| Object ▸ Transform (Location/Rotation/Scale numeriche) | ✅ fatto |
-| Object ▸ Apply (Location/Rotation/Scale) | ✅ fatto |
-| Object ▸ Clear (Location/Rotation/Scale/All) | ✅ fatto |
-| Object ▸ Shade Smooth / Shade Flat | ✅ fatto |
-| Object ▸ Set Origin ▸ Origin to Geometry | ✅ fatto |
-| Modifiers: Bevel (width/segments) add/apply/remove | ✅ fatto |
-| Modifiers: Subdivision Surface (levels) add/apply/remove | ✅ fatto |
-| Modifiers: Mirror (axis) add/apply/remove | ✅ fatto |
-| Modifiers: Array (count) add/apply/remove | ✅ fatto |
-| Modifiers: Solidify (thickness/offset) add/apply/remove | ✅ fatto |
-| Materials ▸ Principled: Base Color, Metallic, Roughness, Emission (+strength), Alpha | ✅ fatto |
-| Object ▸ Visibility: hide viewport/render per oggetto (occhio Outliner) | ✅ fatto |
-| View Layer ▸ Isolate (equivalente web di Local View) | ✅ fatto (scena-intero, v. limiti) |
-| Scene ▸ World color, Film Transparent | ✅ fatto |
-| Render ▸ Motore Cycles (GPU OptiX) / Eevee | ✅ fatto |
-| Render ▸ Samples, risoluzione preset 540p/720p/1080p | ✅ fatto |
-| Render ▸ Viste rapide Front/Top/Right/Prospettiva (snapshot PNG da camera temporanea) | ✅ fatto |
-| Edit ▸ Undo / Redo | ✅ fatto (snapshot .blend lato server) |
-| File ▸ Open (.blend da scenes/), Import (.glb/.obj/.stl), Upload, Save copy, Download .glb/.blend | ✅ fatto (da v1) |
-| Edit Mode (vertici/edge/face interattivo) | ❌ non possibile: richiede interazione continua col viewport EEVEE e la selection mode di Blender; via job headless una-per-azione non è riproducibile in modo sensato |
-| Sculpt Mode | ❌ non possibile via headless (pennello interattivo in tempo reale) |
-| Geometry Nodes / Shader Editor / Compositor interattivi | ❌ editor a nodi interattivi: non riprodotti; i materiali Principled base sono esposti nel pannello |
-| Animation / Graph Editor / keyframe | ❌ la timeline è decorativa (dichiarato in UI): niente playback né keyframe via headless in questa UI |
-| Grease Pencil | ❌ strumento di disegno interattivo, fuori scope headless |
-| UV Editing | ❌ editor 2D interattivo non riprodotto |
-| Altri modificatori (Boolean, Decimate, Remesh, ...) | ⚠️ non esposti in v2: tecnicamente aggiungibili con lo stesso meccanismo add/apply/remove, non ancora mappati in UI |
-| Local View per-collezione / collezioni annidate | ⚠️ l'isolamento è sull'intera scena; l'Outliner è piatto (niente gerarchia collezioni) |
-
-## Limiti onesti
-
-- Non è l'editor Blender completo (v. matrice): modellazione = operazioni
-  su oggetti via bpy, una alla volta.
-- Ogni azione rilancia Blender headless: latenza di qualche secondo
-  (render escluso). Il viewport three.js è un'anteprima glTF della scena,
-  non il viewport EEVEE in tempo reale; il render vero è il PNG
-  Cycles/Eevee.
-- Eevee su questa build 5.3: il nome motore è `BLENDER_EEVEE` (l'enum
-  `_NEXT` di 4.2–4.5 non esiste più); render headless verificato.
-- Isola: luci e camera non vengono mai nascosti (servono al render).
-- Le tab workspace e i menu testuali ricreano l'aspetto dell'editor ma
-  non cambiano modalità: le funzioni sono quelle della matrice.
-- Scene senza camera/luci: per il render ne vengono aggiunte di servizio
-  (`WebUI_Camera`/`WebUI_Sun`).
-- Solo tailnet (Tailscale Serve), nessun accesso pubblico.
-
-## Rigenerare / operare
+## Produzione
 
 ```sh
+scripts/install_service.sh        # installa/aggiorna la unit e la avvia
 systemctl --user status blender-webui.service
-tailscale serve status   # :8447 -> 127.0.0.1:8082
+tailscale serve status            # :8447 -> 127.0.0.1:8082 (v. release/tailscale-serve.md)
 curl -s http://127.0.0.1:8082/api/state | head -c 400
+scripts/check.sh                  # smoke test + gitleaks
 ```
+
+Repo locale, nessun remote: pubblicazione solo su decisione esplicita
+di John.
