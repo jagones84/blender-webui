@@ -928,8 +928,8 @@ $("selnone").onclick=async()=>{ applyState(await api("select_all",{action:"DESEL
 async function doIsolate(){ if(!selected) return;
   afterMutation(await api("isolate",{name:selected})); }
 $("isolatebtn").onclick=doIsolate; $("isolate2").onclick=doIsolate;
-$("showallbtn").onclick=async()=>{ afterMutation(await api("show_all",{})); };
-$("hiddenbarbtn").onclick=async()=>{ afterMutation(await api("show_all",{}),true); };
+$("showallbtn").onclick=async()=>{ try{ afterMutation(await api("show_all",{})); }catch(e){} };
+$("hiddenbarbtn").onclick=async()=>{ try{ afterMutation(await api("show_all",{}),true); }catch(e){} };
 
 const MODPARAMS={BEVEL:["Width","Segments"],SUBSURF:["Levels",""],
   MIRROR:["",""],ARRAY:["Count",""],SOLIDIFY:["Thickness","Offset"]};
@@ -994,11 +994,11 @@ document.querySelectorAll(".snap").forEach(b=>b.onclick=async()=>{
   $("renderinfo").textContent="Vista "+j.view+" · "+(j.engine||"")+" · "+(j.resolution||[]).join("×");
   showImg("/files/snapshot.png"); });
 
-$("undo").onclick=async()=>{ const j=await api("undo",{}); afterMutation(j); };
-$("redo").onclick=async()=>{ const j=await api("redo",{}); afterMutation(j); };
+$("undo").onclick=async()=>{ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} };
+$("redo").onclick=async()=>{ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} };
 $("openscene").onclick=async()=>{
-  const j=await api("open_scene",{scene:$("sceneselect").value});
-  selected=j.state.active; afterMutation(j,true); loadScenes(); };
+  try{ const j=await api("open_scene",{scene:$("sceneselect").value});
+    selected=j.state.active; afterMutation(j,true); loadScenes(); }catch(e){} };
 $("uploadbtn").onclick=()=>$("upload").click();
 $("upload").onchange=async()=>{
   const f=$("upload").files[0]; if(!f) return;
