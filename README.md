@@ -82,6 +82,34 @@ Blender (projects.blender.org/blender/blender). Mappa completa in
 
 La matrice completa funzioni ufficiali → stato (fatto / non possibile via headless, e perché) e i limiti onesti sono in [`doc/FUNCTION_MATRIX.md`](doc/FUNCTION_MATRIX.md). In sintesi: verificate dal vivo via API il 2026-12-15 (52 controlli) — primitive, luci, camera, testo, trasformazioni, modificatori principali, materiali Principled, visibilità/isolamento, Eevee e Cycles GPU, snapshot viste, undo/redo. Non riproducibili via headless: Edit Mode interattivo, Sculpt, editor a nodi, animazione/keyframe, Grease Pencil, UV Editing.
 
+## Novita v4 — gesti touch e Foto -> Modello
+
+**Gesti (convenzione standard three.js OrbitControls).** Mouse: sinistro
+ruota, rotella zoom, destro sposta (pan). Touch: **1 dito ruota** attorno
+al punto toccato (raycast che sposta il target), **2 dita trascinate
+insieme = pan**, **pinch = zoom**. Il retarget del punto toccato scatta
+solo col primo dito: col secondo dito il target resta fermo (in v3 il
+retarget scattava a ogni pointerdown e il pan a due dita derivava in
+rotazione). In UI c'e una mini-legenda gesti richiudibile (icona "?").
+
+**Foto -> Modello.** Pulsante fotocamera nella rail di sinistra: scatta
+una foto (su mobile apre la fotocamera, `capture="environment"`) o
+sceglila dalla galleria, dai un nome e premi "Crea modellino". Flusso:
+
+1. La Web UI invia la foto a `POST /api/photo_jobs`; il backend la salva
+   in `data/photo_jobs/<id>/photo.<ext>` con `status.json` a
+   `status: "pending"` (coda runtime, gitignorata come tutta `data/`).
+2. Un controllo periodico (~ogni 10 min) legge la coda: Muse analizza
+   la foto, costruisce il modello con script bpy sul Blender del DGX,
+   salva la scena e marca il job `done` con il nome della scena.
+3. La Web UI mostra lo stato dei job (polling leggero) e la scena pronta
+   si apre dall'elenco scene come tutte le altre.
+
+Stati: `pending` -> `done` (con `scene`) o `error` (con nota). Tempi di
+lavorazione non garantiti: dipendono dal controllo periodico e dalla
+complessita dell'oggetto. Endpoint: `GET /api/photo_jobs`,
+`GET /api/photo_jobs/<id>`.
+
 ## Produzione
 
 ```sh

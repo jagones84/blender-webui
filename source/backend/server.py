@@ -15,12 +15,15 @@ reachable headless).
 
 Env: BLENDER_BIN, WEBUI_PORT (default 8082), WEBUI_ROOT (repo root).
 """
+import base64
 import json
 import os
 import shutil
 import subprocess
 import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -34,6 +37,9 @@ DATA = os.path.join(ROOT, "data")
 OUTPUTS = os.path.join(ROOT, "outputs")
 USER_SCENES = os.path.join(DATA, "scenes")
 UPLOADS = os.path.join(DATA, "uploads")
+PHOTO_JOBS = os.path.join(DATA, "photo_jobs")
+PHOTO_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+PHOTO_MAX_BYTES = 25 * 1024 * 1024
 CURRENT = os.path.join(DATA, "current.blend")
 OP_SCRIPT = os.path.join(ROOT, "source", "backend", "blender_op.py")
 DEFAULT_SCENE = os.path.join(EXAMPLES, "osprey.blend")
@@ -145,8 +151,58 @@ class History:
 HISTORY = None  # set in main()
 
 
+def _photo_job_read(jdir):
+    sp = os.path.join(jdir, "status.json")
+    if not os.path.isfile(sp):
+        return None
+    try:
+        with open(sp) as f:
+            job = json.load(f)
+    except (ValueError, OSError):
+        return None
+    job["id"] = os.path.basename(jdir)
+    return job
+
+
+def list_photo_jobs():
+    """All photo->model jobs, newest first. Queue only: the actual
+    photo analysis / bpy modelling is done out-of-band by Muse, which
+    flips status.json to done and fills in the scene name."""
+    jobs = []
+    if os.path.isdir(PHOTO_JOBS):
+        for name in os.listdir(PHOTO_JOBS):
+            job = _photo_job_read(os.path.join(PHOTO_JOBS, name))
+            if job:
+                jobs.append(job)
+    jobs.sort(key=lambda j: j.get("created_at", ""), reverse=True)
+    return jobs
+
+
+def create_photo_job(name, filename, data):
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in PHOTO_EXTS:
+        return None, "unsupported photo type %s" % (ext or "?")
+    if len(data) > PHOTO_MAX_BYTES:
+        return None, "photo too large (%d bytes)" % len(data)
+    if not data:
+        return None, "empty photo"
+    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    jdir = os.path.join(PHOTO_JOBS, jid)
+    os.makedirs(jdir, exist_ok=True)
+    photo_name = "photo" + ext
+    with open(os.path.join(jdir, photo_name), "wb") as f:
+        f.write(data)
+    job = {"id": jid, "name": (name or "").strip() or jid,
+           "status": "pending",
+           "created_at": datetime.now(timezone.utc).isoformat(),
+           "photo": photo_name, "scene": None}
+    with open(os.path.join(jdir, "status.json"), "w") as f:
+        json.dump(job, f, indent=1)
+    return job, None
+
+
 def ensure_runtime():
-    for d in (DATA, OUTPUTS, HISTORY_DIR, USER_SCENES, UPLOADS, EXAMPLES):
+    for d in (DATA, OUTPUTS, HISTORY_DIR, USER_SCENES, UPLOADS, EXAMPLES, PHOTO_JOBS):
         os.makedirs(d, exist_ok=True)
     if not os.path.exists(CURRENT) and os.path.exists(DEFAULT_SCENE):
         shutil.copyfile(DEFAULT_SCENE, CURRENT)
@@ -247,6 +303,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "history": HISTORY.counts()})
         elif path == "/api/scenes":
             self.send_json({"ok": True, "scenes": list_scenes()})
+        elif path == "/api/photo_jobs":
+            self.send_json({"ok": True, "jobs": list_photo_jobs()})
+        elif path.startswith("/api/photo_jobs/"):
+            jid = os.path.basename(path)
+            job = _photo_job_read(os.path.join(PHOTO_JOBS, jid))
+            if job:
+                self.send_json({"ok": True, "job": job})
+            else:
+                self.send_json({"ok": False, "error": "job not found"}, 404)
         elif path == "/api/log":
             logp = os.path.join(OUTPUTS, "last_blender.log")
             txt = ""
@@ -306,6 +371,28 @@ class Handler(BaseHTTPRequestHandler):
             r["uploaded"] = name
             r["history"] = HISTORY.counts()
             self.send_json(r, 200 if r.get("ok") else 500)
+            return
+        if path == "/api/photo_jobs":
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                self.send_json({"ok": False, "error": "bad json"}, 400)
+                return
+            raw = payload.get("data_base64", "")
+            if "," in raw and raw.lstrip().startswith("data:"):
+                raw = raw.split(",", 1)[1]
+            try:
+                data = base64.b64decode(raw, validate=True)
+            except Exception:
+                self.send_json({"ok": False, "error": "bad base64"}, 400)
+                return
+            job, err = create_photo_job(payload.get("name", ""),
+                                        payload.get("filename", "photo.jpg"),
+                                        data)
+            if err:
+                self.send_json({"ok": False, "error": err}, 400)
+                return
+            self.send_json({"ok": True, "job": job}, 201)
             return
         if path != "/api/action":
             self.send_json({"ok": False, "error": "not found"}, 404)

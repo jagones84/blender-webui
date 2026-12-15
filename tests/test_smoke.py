@@ -5,8 +5,10 @@ Layout tests always run. API tests run against a live backend
 ($WEBUI_URL, default http://127.0.0.1:8082) and are skipped when no
 backend answers, so the suite also passes on a bare checkout.
 """
+import base64
 import json
 import os
+import shutil
 import unittest
 import urllib.request
 
@@ -53,6 +55,26 @@ class LayoutTest(unittest.TestCase):
         # real inline SVG icons, no emoji tool icons in the rail
         self.assertIn("const IC=", html)
 
+    def test_v4_gestures_and_photo_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # three.js OrbitControls standard mapping (docs): 1 finger rotates,
+        # 2 fingers DOLLY_PAN (drag together = pan, pinch = zoom)
+        self.assertIn("controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN}", html)
+        self.assertIn("controls.mouseButtons={LEFT:THREE.MOUSE.ROTATE", html)
+        self.assertIn("touch-action:none", html)
+        # retarget raycast only for a single active pointer (v3 bug fix)
+        self.assertIn("activePointers", html)
+        # gesture legend + photo mode UI
+        self.assertIn('id="gesturehelp"', html)
+        self.assertIn('id="photopanel"', html)
+        self.assertIn('capture="environment"', html)
+        self.assertIn("/api/photo_jobs", html)
+        with open(os.path.join(ROOT, "source/backend/server.py")) as f:
+            srv = f.read()
+        self.assertIn("/api/photo_jobs", srv)
+        self.assertIn("PHOTO_JOBS", srv)
+
     def test_gitignore_covers_runtime(self):
         with open(os.path.join(ROOT, ".gitignore")) as f:
             gi = f.read()
@@ -76,6 +98,41 @@ class ApiSmokeTest(unittest.TestCase):
         self.assertGreater(len(objects), 0)
         names = {o["name"] for o in objects}
         self.assertIn("Fuselage", names)  # default example scene: the Osprey
+
+    def test_photo_job_lifecycle(self):
+        # 1x1 transparent PNG
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+            "YAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+        payload = json.dumps({"name": "smoke-test-job", "filename": "test.png",
+                              "data_base64": base64.b64encode(png).decode()}).encode()
+        req = urllib.request.Request(BASE + "/api/photo_jobs", data=payload,
+                                     headers={"Content-Type": "application/json"},
+                                     method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            self.assertEqual(r.status, 201)
+            job = json.loads(r.read())["job"]
+        jid = job["id"]
+        jdir = os.path.join(ROOT, "data", "photo_jobs", jid)
+        try:
+            self.assertEqual(job["status"], "pending")
+            self.assertTrue(os.path.isfile(os.path.join(jdir, job["photo"])))
+            status, body = get("/api/photo_jobs/" + jid)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["job"]["status"], "pending")
+            status, body = get("/api/photo_jobs")
+            self.assertIn(jid, {j["id"] for j in json.loads(body)["jobs"]})
+            # simulate Muse finishing the job out-of-band (status flip)
+            job["status"] = "done"
+            job["scene"] = "osprey.blend"
+            with open(os.path.join(jdir, "status.json"), "w") as f:
+                json.dump(job, f)
+            status, body = get("/api/photo_jobs/" + jid)
+            done = json.loads(body)["job"]
+            self.assertEqual(done["status"], "done")
+            self.assertEqual(done["scene"], "osprey.blend")
+        finally:
+            shutil.rmtree(jdir, ignore_errors=True)
 
     def test_scenes_listed(self):
         status, body = get("/api/scenes")
