@@ -160,7 +160,9 @@ class LayoutTest(unittest.TestCase):
         # active-tool convention: single source of truth + mirrors + event
         for needle in ('window.__activeTool', 'window.__setActiveTool',
                        'document.body.dataset.activeTool', 'bwui:toolchange',
-                       'd.dataset.tool=n', 'd.onclick=()=>setActiveTool(n)'):
+                       'd.dataset.tool=n',
+                       'd.addEventListener("click",()=>setActiveTool(n))',
+                       'document.createElement("button")'):
             self.assertIn(needle, html)
         # tool-driven drag: transform tools gate on the selected object,
         # disable OrbitControls while dragging, persist via transform op
