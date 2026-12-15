@@ -336,18 +336,22 @@ async def main():
           const r=rows.find(x=>x.textContent.includes('Fuselage')); if(r) r.click(); })()""")
         await asyncio.sleep(0.5)
         sel = await c.eval("window.__bwui ? (window.__selectedName || null) : null")
-        # eye toggle on Shelf via its eye button
+        # eye toggle on Shelf via its eye button. The Outliner DOM is rebuilt
+        # on every state refresh, so a click can land on a detached node:
+        # re-find the button and retry once if the count does not change.
+        async def eye_toggle_until(target_pred, tries=2):
+            for _ in range(tries):
+                await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
+                  const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
+                  const b=r && r.querySelector('button'); if(b) b.click(); })()""")
+                if await c.wait_for(target_pred, timeout=25):
+                    return True
+            return False
         before = await c.eval("window.__bwui.meshCount")
-        await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
-          const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
-          const b=r && r.querySelector('button'); if(b) b.click(); })()""")
-        await c.wait_for(f"window.__bwui.meshCount !== {before}", timeout=60)
+        await eye_toggle_until(f"window.__bwui.meshCount < {before}")
         await asyncio.sleep(1)
         after_eye = await c.eval("window.__bwui.meshCount")
-        await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
-          const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
-          const b=r && r.querySelector('button'); if(b) b.click(); })()""")
-        await c.wait_for(f"window.__bwui.meshCount === {before}", timeout=60)
+        await eye_toggle_until(f"window.__bwui.meshCount === {before}")
         await asyncio.sleep(1)
         restored = await c.eval("window.__bwui.meshCount")
         report("4a outliner eye hide/show", after_eye < before and restored == before,
