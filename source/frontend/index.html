@@ -86,6 +86,12 @@
             padding:3px 11px;color:var(--dim);font-size:12px;max-width:55vw;
             overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #statuspill.ok{color:#8fd18f} #statuspill.err{color:#e08a8a}
+  #hiddenbar{display:none;position:absolute;left:10px;bottom:44px;z-index:11;background:#5a3b12;
+            border:1px solid #c98a2d;border-radius:999px;padding:4px 8px 4px 12px;color:#ffd9a0;
+            font-size:12px;align-items:center;gap:8px}
+  #hiddenbar.on{display:flex}
+  #hiddenbar button{background:#c98a2d;border:none;color:#1c1503;border-radius:999px;
+            padding:2px 10px;font-size:12px;font-weight:600;cursor:pointer}
   /* ------------------------------------------------------------ drawer -- */
   aside{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;z-index:20}
   .panehead{background:var(--panel2);border-bottom:1px solid var(--line);padding:4px 8px;
@@ -143,6 +149,7 @@
     #drawertoggle{display:inline-flex;margin-left:auto}
     .timeline .note{display:none}
     #statuspill{bottom:44px;max-width:70vw}
+    #hiddenbar{bottom:82px}
   }
 </style>
 </head>
@@ -193,6 +200,7 @@
       <button class="iconbtn ghx" id="gestureclose" title="Chiudi legenda"></button>
     </div>
     <div id="statuspill">Connessione…</div>
+    <div id="hiddenbar"><span id="hiddenbartext"></span><button id="hiddenbarbtn" type="button">Mostra tutto</button></div>
     <div class="timeline">
       <span data-ic="prev"></span><span data-ic="play"></span><span data-ic="next"></span>
       <span>Frame</span><span class="frame">1</span><span>—</span><span class="frame">250</span>
@@ -529,10 +537,27 @@ function updateSelBox(){
   const n=selected&&nodeByName[selected];
   if(n){ selBox=new THREE.BoxHelper(n,0xea7600); scene3.add(selBox); }
 }
+let emptyGlbRecovered=false;
 async function loadGLB(fit=false){
   const loader=new GLTFLoader();
   try{
     const gltf=await loader.loadAsync("/files/current.glb?t="+Date.now());
+    let meshCount=0; gltf.scene.traverse(n=>{ if(n.isMesh) meshCount++; });
+    window.__bwuiMeshCount=meshCount;
+    /* Empty-GLB guard (bug 2026-12-15): the exported GLB can contain zero
+       meshes when every scene mesh is hidden; the old code swapped the model
+       anyway and the viewport went silently empty. Recover once via
+       show_all, and never swap in an empty model over a good one. */
+    if(meshCount===0){
+      const sceneMeshes=((lastState&&lastState.objects)||[]).filter(o=>o.type==="MESH").length;
+      if(sceneMeshes>0 && !emptyGlbRecovered){
+        emptyGlbRecovered=true;
+        setStatus("Viewport vuoto: tutti gli oggetti erano nascosti — ripristino la visibilità…","err");
+        try{ const j=await api("show_all",{}); applyState(j); await loadGLB(true); return; }
+        catch(e){ setStatus("Ripristino visibilità fallito: "+e.message,"err"); return; }
+      }
+      if(model){ setStatus("Viewport: nessun oggetto visibile (GLB vuoto) — usa Mostra tutto","err"); return; }
+    } else emptyGlbRecovered=false;
     if(model){ scene3.remove(model); }
     model=gltf.scene; nodeByName={};
     model.traverse(n=>{
@@ -722,7 +747,8 @@ function maybePanTest(){
 maybePanTest();
 
 /* test hooks (usati solo dalle verifiche headless) */
-window.__bwui={controls,camera3,scene3,THREE,get model(){return model;}};
+window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
+  get meshCount(){return window.__bwuiMeshCount||0;}};
 
 /* ------------------------------------------------------ Foto -> Modello --
    La foto entra in una coda sul server (data/photo_jobs). La lavorazione
@@ -797,6 +823,12 @@ function applyState(j, keepViewport=false){
   setUndoRedo();
   const list=st.objects||[];
   $("objcount").textContent="· "+list.length+" oggetti";
+  /* hidden-objects warning: a scene left in an isolated / all-hidden state
+     must never look silently empty (bug 2026-12-15). */
+  const hiddenMesh=list.filter(o=>o.type==="MESH"&&o.hide_viewport).length;
+  const hb=$("hiddenbar");
+  if(hb){ if(hiddenMesh>0){ $("hiddenbartext").textContent=hiddenMesh+" oggetti nascosti — viewport ridotto";
+      hb.classList.add("on"); } else hb.classList.remove("on"); }
   const out=$("outliner"); out.innerHTML="";
   list.forEach(o=>{
     const d=document.createElement("div");
@@ -852,7 +884,10 @@ async function loadState(){
     if(st.resolution) $("respreset").value=st.resolution[0]+"x"+st.resolution[1];
     if(st.world_color) $("worldcolor").value=rgbToHex(st.world_color);
     $("filmtransp").checked=!!st.film_transparent;
-    applyState(j); setStatus("Scena caricata: "+st.object_count+" oggetti","ok");
+    applyState(j);
+    const hidM=(st.objects||[]).filter(o=>o.type==="MESH"&&o.hide_viewport).length;
+    setStatus("Scena caricata: "+st.object_count+" oggetti"+
+      (hidM?(" · "+hidM+" nascosti"):""), hidM?"err":"ok");
   }catch(e){ setStatus("Errore: "+e.message,"err"); }
   finally{ setBusy(false); }
 }
@@ -894,6 +929,7 @@ async function doIsolate(){ if(!selected) return;
   afterMutation(await api("isolate",{name:selected})); }
 $("isolatebtn").onclick=doIsolate; $("isolate2").onclick=doIsolate;
 $("showallbtn").onclick=async()=>{ afterMutation(await api("show_all",{})); };
+$("hiddenbarbtn").onclick=async()=>{ afterMutation(await api("show_all",{}),true); };
 
 const MODPARAMS={BEVEL:["Width","Segments"],SUBSURF:["Levels",""],
   MIRROR:["",""],ARRAY:["Count",""],SOLIDIFY:["Thickness","Offset"]};

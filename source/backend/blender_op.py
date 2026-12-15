@@ -88,8 +88,27 @@ def export_glb(path):
     bpy.ops.object.select_all(action="DESELECT")
     # use_visible: objects hidden in the viewport (eye off / isolated away)
     # are excluded from the web viewport model, coherent with the scene.
-    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB",
-                              use_visible=True)
+    # Safety net (bug found 2026-12-15): if EVERY mesh is hidden, use_visible
+    # would export an empty 132-byte GLB and the web viewport would silently
+    # show nothing while claiming the scene loaded. In that case ignore the
+    # hiding and export everything, so the model can never vanish silently.
+    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    any_visible = False
+    for o in meshes:
+        try:
+            if o.visible_get():
+                any_visible = True
+                break
+        except Exception:
+            if not o.hide_viewport:
+                any_visible = True
+                break
+    # Atomic write: export to a temp file and rename, so a concurrent
+    # /files/current.glb read can never fetch a truncated GLB.
+    tmp_path = path + ".tmp.glb"
+    bpy.ops.export_scene.gltf(filepath=tmp_path, export_format="GLB",
+                              use_visible=any_visible)
+    os.replace(tmp_path, path)
 
 
 # -------------------------------------------------------------- materials ---
