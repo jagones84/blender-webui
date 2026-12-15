@@ -40,7 +40,7 @@ if("serviceWorker" in navigator){
   header{background:var(--head);border-bottom:1px solid var(--line);padding:0 8px;z-index:30;flex:0 0 auto}
   .menubar{display:flex;align-items:center;gap:2px;min-height:34px}
   .logo{color:#ea7600;font-weight:700;margin-right:8px;font-size:14px;white-space:nowrap}
-  .menu{color:var(--txt);padding:3px 8px;border-radius:3px;cursor:default}
+  .menu{color:var(--txt);padding:3px 8px;border-radius:3px;cursor:pointer}
   .menu:hover{background:var(--panel)}
   .ver{color:var(--dim);white-space:nowrap}
   .filebox{margin-left:auto;display:flex;gap:6px;align-items:center}
@@ -102,7 +102,7 @@ if("serviceWorker" in navigator){
             overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #statuspill.ok{color:#8fd18f} #statuspill.err{color:#e08a8a}
   #buildtag{position:absolute;left:12px;bottom:36px;z-index:9;font:10px/1.4 ui-monospace,monospace;color:var(--dim);opacity:.7}
-  #hiddenbar{display:none;position:absolute;left:10px;bottom:44px;z-index:11;background:#5a3b12;
+  #hiddenbar{display:none;position:absolute;left:10px;bottom:44px;z-index:26;max-width:min(92vw,480px);background:#5a3b12;
             border:1px solid #c98a2d;border-radius:999px;padding:4px 8px 4px 12px;color:#ffd9a0;
             font-size:12px;align-items:center;gap:8px}
   #hiddenbar.on{display:flex}
@@ -158,7 +158,7 @@ if("serviceWorker" in navigator){
     .toolbar{position:absolute;left:8px;top:50%;transform:translateY(-50%);
              background:var(--glass);backdrop-filter:blur(6px);
              border:1px solid var(--line);border-radius:12px;padding:6px 4px}
-    aside{position:fixed;right:0;top:0;height:100dvh;width:min(330px,88vw);
+    aside{position:fixed;right:0;top:35px;height:calc(100dvh - 35px);width:min(330px,88vw);
           transform:translateX(105%);transition:transform .22s ease;
           box-shadow:-6px 0 18px rgba(0,0,0,.55)}
     aside.open{transform:none}
@@ -1022,6 +1022,8 @@ $("applyscene").onclick=async()=>{
 function showImg(url){ $("renderimg").src=url+"?t="+Date.now();
   $("renderimg").style.display="block";
   $("showrender").classList.add("on"); $("show3d").classList.remove("on"); }
+$("renderimg").onerror=()=>{ if($("renderimg").style.display==="block"){
+  show3D(); setStatus("Nessun render da mostrare: avvia prima un Render","err"); } };
 function show3D(){ $("renderimg").style.display="none";
   $("show3d").classList.add("on"); $("showrender").classList.remove("on"); }
 $("showrender").onclick=()=>showImg("/files/render.png");
@@ -1062,6 +1064,8 @@ $("savecopy").onclick=async()=>{
 function togglePanels(){ $("sidepanel").classList.toggle("open"); }
 $("paneltoggle").onclick=togglePanels;
 $("drawertoggle").onclick=togglePanels;
+document.querySelectorAll(".menu").forEach(mn=>mn.onclick=()=>{
+  setStatus("Menu "+mn.textContent+": non implementato nella Web UI \u2014 usa i pannelli e i pulsanti della barra"); });
 document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>{
   document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.remove("on")); w.classList.add("on"); });
 

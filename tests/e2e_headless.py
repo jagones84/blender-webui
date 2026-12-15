@@ -511,6 +511,100 @@ async def main():
         report("11 desktop load + panels", bool(ok11) and mc11 > 50
                and content_fraction(s11) > 0.02,
                f"content={content_fraction(s11):.3f} meshes={mc11}")
+        # ---- 12. UI controls click-through with REAL taps ----------------
+        # JS .click() (used above) bypasses hit-testing: it fires handlers
+        # even on elements covered by another layer. These checks tap the
+        # real coordinates (CDP touch) and verify elementFromPoint first —
+        # this is what caught the drawer-under-header overlap (2026-12-15).
+        async def tap_el(sel, timeout=30):
+            loc = await c.eval(f"""(() => {{ const el = document.querySelector('{sel}');
+              if (!el) return null; el.scrollIntoView({{block:'nearest'}});
+              const r = el.getBoundingClientRect();
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              const top = document.elementFromPoint(cx, cy);
+              return {{cx, cy, hit: !!(top && (top === el || el.contains(top)))}}; }})()""")
+            if not loc or not loc["hit"]:
+                return False
+            await c.touch("touchStart", [(loc["cx"], loc["cy"], 1)])
+            await asyncio.sleep(0.06)
+            await c.touch("touchEnd", [])
+            return True
+
+        async def drawer_settled(open_state, timeout=30):
+            if open_state:
+                return await c.wait_for(
+                    "document.querySelector('#sidepanel').classList.contains('open') && "
+                    "getComputedStyle(document.querySelector('#sidepanel')).transform === 'none'",
+                    timeout=timeout)
+            return await c.wait_for(
+                "!document.querySelector('#sidepanel').classList.contains('open') && "
+                "document.querySelector('#sidepanel').getBoundingClientRect().left >= innerWidth - 1",
+                timeout=timeout)
+
+        # 12a (desktop): top menu labels must answer with feedback
+        menu_ok = await c.eval("""(() => { const el = [...document.querySelectorAll('.menu')]
+          .find(x => x.textContent === 'File'); if (!el || typeof el.onclick !== 'function')
+          return false; el.click();
+          return document.querySelector('#statuspill').textContent.includes('Menu File'); })()""")
+        report("12a desktop menu labels give feedback", bool(menu_ok))
+
+        # back to mobile for the tap tests
+        await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
+                     deviceScaleFactor=2, mobile=True)
+        await c.send("Page.reload")
+        await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
+        await asyncio.sleep(2)
+
+        # 12b drawer: panehead controls hittable (not covered by header),
+        # selall answers, close button really closes
+        ok_open = await tap_el("#paneltoggle") and await drawer_settled(True)
+        hit_sel = await c.eval("""(() => { const el = document.querySelector('#selall');
+          const r = el.getBoundingClientRect();
+          const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!(top && (top === el || el.contains(top))); })()""")
+        await tap_el("#selall")
+        await c.wait_for(
+            "document.querySelector('#statuspill').textContent.startsWith('OK')", timeout=60)
+        sel_status = await c.eval("document.querySelector('#statuspill').textContent")
+        ok_close = await tap_el("#drawertoggle") and await drawer_settled(False)
+        report("12b drawer panehead hittable + selall + close (real taps)",
+               bool(ok_open and hit_sel and sel_status.startswith("OK") and ok_close),
+               f"open={ok_open} selall_hit={hit_sel} status={sel_status!r} close={ok_close}")
+
+        # 12c isolate (quick bar, drawer closed) -> hidden bar -> with the
+        # drawer OPEN its Mostra tutto button must stay tappable (z-order)
+        await c.eval("""(() => { const rows = [...document.querySelectorAll('#outliner .obj')];
+          if (rows[0]) rows[0].click(); })()""")
+        await asyncio.sleep(1)
+        await tap_el("#isolatebtn")
+        bar_on = await c.wait_for(
+            "document.querySelector('#hiddenbar').classList.contains('on')", timeout=60)
+        await tap_el("#paneltoggle")
+        await drawer_settled(True)
+        await tap_el("#hiddenbarbtn")
+        shown = await c.wait_for(
+            "![...document.querySelectorAll('#outliner .obj')].some(x => x.classList.contains('hiddenobj'))",
+            timeout=60)
+        report("12c isolate + hiddenbar Mostra tutto (drawer open)",
+               bool(bar_on and shown), f"bar_on={bar_on} all_shown={shown}")
+        await tap_el("#drawertoggle")
+        await drawer_settled(False)
+
+        # 12d render view toggle via real taps; if the image cannot load
+        # the UI must fall back to the 3D view instead of a broken panel
+        await tap_el("#showrender")
+        await asyncio.sleep(2.5)
+        disp = await c.eval("document.querySelector('#renderimg').style.display")
+        nw = await c.eval("document.querySelector('#renderimg').naturalWidth")
+        guard_ok = (disp == "block" and nw > 0) or disp == "none"
+        if disp == "block":
+            await tap_el("#show3d")
+            await asyncio.sleep(0.8)
+            disp = await c.eval("document.querySelector('#renderimg').style.display")
+        report("12d showrender/show3d toggle (real taps)", bool(guard_ok and disp == "none"),
+               f"display={disp} naturalWidth={nw}")
+        await api("show_all", {})
+
         report("console errors total", len(c.console_errors) == 0,
                f"{len(c.console_errors)} {c.console_errors[:3]}")
         report("HTTP >=400 responses", len(c.bad_responses) == 0,
