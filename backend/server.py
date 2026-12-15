@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Blender Web UI - generic web frontend for the real Blender on this host.
+"""Blender Web UI v2 - generic web frontend for the real Blender on this host.
 
 Stdlib-only HTTP server. It drives the installed Blender binary headless
 (bpy) on a working scene (runtime/current.blend): every action runs
 `blender -b current.blend --python blender_op.py -- job.json result.json`,
 which mutates + saves the scene, re-exports the glTF viewport model and
-returns the object list. Renders run in Cycles on the GPU (OptiX).
+returns the object list. Renders run in Cycles on the GPU (OptiX) or Eevee.
+
+Undo/redo: before every mutating action the server snapshots
+runtime/current.blend into runtime/history/; undo/redo swap those
+snapshots back in and re-export the viewport model. Real undo for the
+actions this UI performs (Blender's own edit-mode undo stack is not
+reachable headless).
 
 Env: BLENDER_BIN, WEBUI_PORT (default 8082), WEBUI_ROOT (repo root).
 """
@@ -14,6 +20,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -27,12 +34,112 @@ RUNTIME = os.path.join(ROOT, "runtime")
 CURRENT = os.path.join(RUNTIME, "current.blend")
 OP_SCRIPT = os.path.join(ROOT, "backend", "blender_op.py")
 DEFAULT_SCENE = os.path.join(SCENES, "osprey.blend")
+HISTORY_DIR = os.path.join(RUNTIME, "history")
+HISTORY_INDEX = os.path.join(HISTORY_DIR, "index.json")
+HISTORY_MAX = 40
 LOCK = threading.Lock()
 
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
         ".png": "image/png", ".jpg": "image/jpeg", ".glb": "model/gltf-binary",
         ".webmanifest": "application/manifest+json", ".json": "application/json",
         ".blend": "application/octet-stream", ".svg": "image/svg+xml"}
+
+MUTATING_OPS = {
+    "add_primitive", "transform", "rename", "duplicate", "delete",
+    "apply_transform", "clear_transform", "shade", "origin_to_geometry",
+    "set_color", "set_material", "add_modifier", "apply_modifier",
+    "remove_modifier", "set_visibility", "isolate", "show_all",
+    "set_world", "set_render_settings", "import_file", "open_scene",
+}
+PASSTHROUGH_OPS = MUTATING_OPS | {
+    "state", "select", "select_all", "render", "snapshot",
+}
+
+
+# ------------------------------------------------------------- history ------
+
+class History:
+    def __init__(self):
+        os.makedirs(HISTORY_DIR, exist_ok=True)
+        self.undo = []
+        self.redo = []
+        self.counter = 0
+        if os.path.exists(HISTORY_INDEX):
+            try:
+                with open(HISTORY_INDEX) as f:
+                    d = json.load(f)
+                self.undo = [n for n in d.get("undo", [])
+                             if os.path.exists(os.path.join(HISTORY_DIR, n))]
+                self.redo = [n for n in d.get("redo", [])
+                             if os.path.exists(os.path.join(HISTORY_DIR, n))]
+                self.counter = int(d.get("counter", 0))
+            except Exception:
+                pass
+
+    def _save_index(self):
+        with open(HISTORY_INDEX, "w") as f:
+            json.dump({"undo": self.undo, "redo": self.redo,
+                       "counter": self.counter}, f)
+
+    def _snap(self):
+        self.counter += 1
+        name = "snap_%06d.blend" % self.counter
+        shutil.copyfile(CURRENT, os.path.join(HISTORY_DIR, name))
+        return name
+
+    def _trim(self):
+        while len(self.undo) > HISTORY_MAX:
+            old = self.undo.pop(0)
+            try:
+                os.remove(os.path.join(HISTORY_DIR, old))
+            except OSError:
+                pass
+
+    def counts(self):
+        return {"undo": len(self.undo), "redo": len(self.redo)}
+
+    def push_before_mutation(self):
+        if not os.path.exists(CURRENT):
+            return
+        self.undo.append(self._snap())
+        self._trim()
+        for n in self.redo:
+            try:
+                os.remove(os.path.join(HISTORY_DIR, n))
+            except OSError:
+                pass
+        self.redo = []
+        self._save_index()
+
+    def undo_once(self):
+        if not self.undo:
+            return False
+        self.redo.append(self._snap())
+        name = self.undo.pop()
+        shutil.copyfile(os.path.join(HISTORY_DIR, name), CURRENT)
+        try:
+            os.remove(os.path.join(HISTORY_DIR, name))
+        except OSError:
+            pass
+        self._save_index()
+        return True
+
+    def redo_once(self):
+        if not self.redo:
+            return False
+        self.undo.append(self._snap())
+        self._trim()
+        name = self.redo.pop()
+        shutil.copyfile(os.path.join(HISTORY_DIR, name), CURRENT)
+        try:
+            os.remove(os.path.join(HISTORY_DIR, name))
+        except OSError:
+            pass
+        self._save_index()
+        return True
+
+
+HISTORY = None  # set in main()
 
 
 def ensure_runtime():
@@ -112,7 +219,11 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_file(os.path.join(FRONTEND, "index.html"))
         elif path == "/api/state":
             with LOCK:
-                self.send_json(run_blender("state"))
+                r = run_blender("state")
+            r["history"] = HISTORY.counts()
+            self.send_json(r)
+        elif path == "/api/history":
+            self.send_json({"ok": True, "history": HISTORY.counts()})
         elif path == "/api/scenes":
             self.send_json({"ok": True, "scenes": list_scenes()})
         elif path == "/api/log":
@@ -125,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/files/"):
             name = os.path.basename(path)
             allowed = {"current.glb": "current.glb", "render.png": "render.png",
+                       "snapshot.png": "snapshot.png",
                        "current.blend": "current.blend"}
             if name in allowed:
                 if name == "current.blend":
@@ -165,11 +277,13 @@ class Handler(BaseHTTPRequestHandler):
             with open(dest, "wb") as f:
                 f.write(body)
             with LOCK:
+                HISTORY.push_before_mutation()
                 if ext == ".blend":
                     r = run_blender("open_scene", {"path": dest})
                 else:
                     r = run_blender("import_file", {"path": dest})
             r["uploaded"] = name
+            r["history"] = HISTORY.counts()
             self.send_json(r, 200 if r.get("ok") else 500)
             return
         if path != "/api/action":
@@ -184,16 +298,27 @@ class Handler(BaseHTTPRequestHandler):
         params = job.get("params", {})
         with LOCK:
             try:
+                if op in ("undo", "redo"):
+                    fn = HISTORY.undo_once if op == "undo" else HISTORY.redo_once
+                    if not fn():
+                        self.send_json({"ok": False, "error": "nothing to %s" % op,
+                                        "history": HISTORY.counts()}, 400)
+                        return
+                    r = run_blender("export")
+                    r["op"] = op
+                    r["history"] = HISTORY.counts()
+                    self.send_json(r, 200 if r.get("ok") else 500)
+                    return
                 if op == "open_scene":
                     rel = params.get("scene", "")
                     full = os.path.normpath(os.path.join(SCENES, rel))
                     if not full.startswith(SCENES) or not os.path.isfile(full):
                         self.send_json({"ok": False, "error": "scene not found"}, 404)
                         return
+                    HISTORY.push_before_mutation()
                     if full.lower().endswith(".blend"):
                         r = run_blender("open_scene", {"path": full})
                     else:
-                        # non-blend: start from an empty scene via default then import
                         if os.path.exists(DEFAULT_SCENE):
                             shutil.copyfile(DEFAULT_SCENE, CURRENT)
                         r = run_blender("import_file", {"path": full})
@@ -202,10 +327,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not name.endswith(".blend"):
                         name += ".blend"
                     r = run_blender("save_copy", {"path": os.path.join(SCENES, name)})
-                elif op == "render":
-                    r = run_blender("render", params, timeout=900)
-                elif op in ("state", "add_primitive", "select", "transform",
-                            "duplicate", "delete", "set_color"):
+                elif op in ("render", "snapshot"):
+                    r = run_blender(op, params, timeout=900)
+                elif op in PASSTHROUGH_OPS:
+                    if op in MUTATING_OPS:
+                        HISTORY.push_before_mutation()
                     r = run_blender(op, params)
                 else:
                     self.send_json({"ok": False, "error": "unknown op %s" % op}, 400)
@@ -213,17 +339,19 @@ class Handler(BaseHTTPRequestHandler):
             except subprocess.TimeoutExpired:
                 self.send_json({"ok": False, "error": "blender timeout"}, 504)
                 return
+        r["history"] = HISTORY.counts()
         self.send_json(r, 200 if r.get("ok") else 500)
 
 
 def main():
+    global HISTORY
     ensure_runtime()
-    # warm the viewport model if missing
+    HISTORY = History()
     if not os.path.exists(os.path.join(RUNTIME, "current.glb")) and os.path.exists(CURRENT):
         with LOCK:
             run_blender("export")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print("Blender Web UI backend on 127.0.0.1:%d root=%s" % (PORT, ROOT), flush=True)
+    print("Blender Web UI v2 backend on 127.0.0.1:%d root=%s" % (PORT, ROOT), flush=True)
     srv.serve_forever()
 
 

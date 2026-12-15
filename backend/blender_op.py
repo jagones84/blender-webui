@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Blender Web UI - bpy job runner.
+"""Blender Web UI v2 - bpy job runner.
 
 Executed by the real Blender binary, headless:
   blender -b <current.blend> --python blender_op.py -- <job.json> <result.json>
 
 Performs ONE generic operation on the working scene, saves the .blend,
-re-exports the glTF viewport model when the scene changed, and writes a
-JSON result with the full object list (the web Outliner state).
+re-exports the glTF viewport model (visible objects only, so viewport
+visibility toggles / isolate are reflected in the web viewport) and writes
+a JSON result with the full object list (the web Outliner state).
 """
 import bpy
 import json
@@ -15,28 +16,61 @@ import os
 import sys
 
 
+# ---------------------------------------------------------------- state ---
+
+def material_props(obj):
+    if not obj.data or getattr(obj.data, "materials", None) is None:
+        return None
+    if not obj.data.materials or not obj.data.materials[0]:
+        return None
+    m = obj.data.materials[0]
+    props = {"name": m.name,
+             "color": [round(c, 3) for c in m.diffuse_color[:3]],
+             "alpha": round(m.diffuse_color[3], 3)}
+    bsdf = None
+    if m.use_nodes and m.node_tree:
+        bsdf = m.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        props["metallic"] = round(bsdf.inputs["Metallic"].default_value, 3)
+        props["roughness"] = round(bsdf.inputs["Roughness"].default_value, 3)
+        ec = bsdf.inputs["Emission Color"].default_value
+        props["emission"] = [round(c, 3) for c in ec[:3]]
+        props["emission_strength"] = round(
+            bsdf.inputs["Emission Strength"].default_value, 3)
+        props["alpha"] = round(bsdf.inputs["Alpha"].default_value, 3)
+    return props
+
+
 def state_dump():
     objs = []
     for o in bpy.context.scene.objects:
-        color = None
-        if o.type == "MESH" and o.data and o.data.materials:
-            m = o.data.materials[0]
-            if m:
-                color = [round(c, 3) for c in m.diffuse_color[:3]]
         objs.append({
             "name": o.name,
             "type": o.type,
             "location": [round(v, 3) for v in o.location],
             "rotation": [round(math.degrees(v), 1) for v in o.rotation_euler],
             "scale": [round(v, 3) for v in o.scale],
-            "color": color,
+            "color": (material_props(o) or {}).get("color"),
+            "material": material_props(o),
+            "hide_viewport": bool(o.hide_viewport),
+            "hide_render": bool(o.hide_render),
+            "modifiers": [{"name": md.name, "type": md.type}
+                          for md in getattr(o, "modifiers", [])],
         })
     active = bpy.context.view_layer.objects.active
+    scene = bpy.context.scene
+    world = None
+    if scene.world:
+        world = [round(c, 3) for c in scene.world.color[:3]]
     return {
         "objects": objs,
         "active": active.name if active else None,
         "object_count": len(objs),
-        "engine": bpy.context.scene.render.engine,
+        "engine": scene.render.engine,
+        "samples_cycles": int(scene.cycles.samples) if hasattr(scene, "cycles") else None,
+        "resolution": [scene.render.resolution_x, scene.render.resolution_y],
+        "world_color": world,
+        "film_transparent": bool(scene.render.film_transparent),
     }
 
 
@@ -52,8 +86,72 @@ def select_only(name):
 
 def export_glb(path):
     bpy.ops.object.select_all(action="DESELECT")
-    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB")
+    # use_visible: objects hidden in the viewport (eye off / isolated away)
+    # are excluded from the web viewport model, coherent with the scene.
+    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB",
+                              use_visible=True)
 
+
+# -------------------------------------------------------------- materials ---
+
+def hex_to_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def get_or_create_material(obj):
+    if not obj.data or getattr(obj.data, "materials", None) is None:
+        raise ValueError("object has no material slots: %s" % obj.name)
+    if obj.data.materials and obj.data.materials[0]:
+        return obj.data.materials[0]
+    mat = bpy.data.materials.new(name="WebUI_Material")
+    if len(obj.data.materials):
+        obj.data.materials[0] = mat
+    else:
+        obj.data.materials.append(mat)
+    if not mat.use_nodes:
+        mat.use_nodes = True
+    return mat
+
+
+def apply_material(obj, p):
+    mat = get_or_create_material(obj)
+    bsdf = None
+    if mat.use_nodes and mat.node_tree:
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if "color" in p and p["color"]:
+        r, g, b = hex_to_rgb(p["color"])
+        a = float(p.get("alpha", mat.diffuse_color[3]))
+        mat.diffuse_color = (r, g, b, a)
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
+    if bsdf:
+        if "metallic" in p:
+            bsdf.inputs["Metallic"].default_value = float(p["metallic"])
+        if "roughness" in p:
+            bsdf.inputs["Roughness"].default_value = float(p["roughness"])
+        if "emission" in p and p["emission"]:
+            r, g, b = hex_to_rgb(p["emission"])
+            bsdf.inputs["Emission Color"].default_value = (r, g, b, 1.0)
+        if "emission_strength" in p:
+            bsdf.inputs["Emission Strength"].default_value = float(
+                p["emission_strength"])
+        if "alpha" in p:
+            a = float(p["alpha"])
+            bsdf.inputs["Alpha"].default_value = a
+            mat.diffuse_color[3] = a
+            if a < 1.0:
+                try:
+                    mat.surface_render_method = "DITHERED"
+                except Exception:
+                    try:
+                        mat.blend_method = "BLEND"
+                    except Exception:
+                        pass
+    return mat.name
+
+
+# ---------------------------------------------------------------- render ----
 
 def ensure_render_setup(scene):
     """Imported scenes may lack camera/lights: add neutral ones for render."""
@@ -62,7 +160,6 @@ def ensure_render_setup(scene):
         cam = bpy.data.objects.new("WebUI_Camera", cam_data)
         scene.collection.objects.link(cam)
         cam.location = (14, -14, 9)
-        # point at origin
         direction = -cam.location
         cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
         scene.camera = cam
@@ -75,9 +172,7 @@ def ensure_render_setup(scene):
         lo.rotation_euler = (math.radians(55), 0, math.radians(35))
 
 
-def do_render(params, runtime_dir):
-    scene = bpy.context.scene
-    ensure_render_setup(scene)
+def setup_cycles_gpu(scene):
     prefs = bpy.context.preferences
     cycles_prefs = prefs.addons["cycles"].preferences
     device_used = "CPU"
@@ -88,50 +183,162 @@ def do_render(params, runtime_dir):
             gpus = [d for d in cycles_prefs.devices if d.type == dtype]
             if gpus:
                 for d in cycles_prefs.devices:
-                    d.use = d.type in (dtype, "CPU") and d.type == dtype
+                    d.use = (d.type == dtype)
                 device_used = dtype
                 break
         except Exception:
             continue
-    scene.render.engine = "CYCLES"
     scene.cycles.device = "GPU" if device_used != "CPU" else "CPU"
-    scene.cycles.samples = int(params.get("samples", 64))
-    scene.cycles.use_denoising = True
-    scene.render.resolution_x = int(params.get("width", 960))
-    scene.render.resolution_y = int(params.get("height", 540))
+    return device_used, [d.name for d in cycles_prefs.devices if d.use]
+
+
+def apply_render_params(scene, p):
+    engine = p.get("engine") or scene.render.engine
+    if engine in ("CYCLES", "BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+        # Blender 5.3 enum is back to plain BLENDER_EEVEE (no _NEXT)
+        scene.render.engine = "BLENDER_EEVEE" if engine.startswith(
+            "BLENDER_EEVEE") else "CYCLES"
+    if "samples" in p:
+        s = int(p["samples"])
+        scene.cycles.samples = s
+        try:
+            scene.eevee.taa_render_samples = s
+        except Exception:
+            pass
+    if "width" in p:
+        scene.render.resolution_x = int(p["width"])
+    if "height" in p:
+        scene.render.resolution_y = int(p["height"])
     scene.render.resolution_percentage = 100
-    out = os.path.join(runtime_dir, "render.png")
+    if "world_color" in p and p["world_color"]:
+        if scene.world is None:
+            scene.world = bpy.data.worlds.new("WebUI_World")
+        scene.world.color = hex_to_rgb(p["world_color"])
+        if scene.world.use_nodes:
+            bg = scene.world.node_tree.nodes.get("Background")
+            if bg:
+                bg.inputs[0].default_value = (
+                    *hex_to_rgb(p["world_color"]), 1.0)
+    if "film_transparent" in p:
+        scene.render.film_transparent = bool(p["film_transparent"])
+
+
+def do_render(p, runtime_dir, out_name="render.png"):
+    scene = bpy.context.scene
+    ensure_render_setup(scene)
+    apply_render_params(scene, p)
+    device_used, gpu_names = "n/a (Eevee GPU via OpenGL/Vulkan)", []
+    if scene.render.engine == "CYCLES":
+        device_used, gpu_names = setup_cycles_gpu(scene)
+        scene.cycles.use_denoising = True
+    out = os.path.join(runtime_dir, out_name)
     scene.render.filepath = out
+    scene.render.image_settings.file_format = "PNG"
     bpy.ops.render.render(write_still=True)
-    gpu_names = [d.name for d in cycles_prefs.devices if d.use]
-    return {"render_path": out, "device_type": device_used, "gpu_devices": gpu_names}
+    return {"render_path": out, "engine": scene.render.engine,
+            "device_type": device_used, "gpu_devices": gpu_names,
+            "resolution": [scene.render.resolution_x,
+                           scene.render.resolution_y]}
 
 
-def hex_to_rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+def do_snapshot(p, runtime_dir):
+    """Render one still from a canonical viewpoint (front/top/right/persp)."""
+    scene = bpy.context.scene
+    ensure_render_setup(scene)
+    # world-space bounding box of renderable objects
+    import mathutils
+    mins = mathutils.Vector((1e9, 1e9, 1e9))
+    maxs = mathutils.Vector((-1e9, -1e9, -1e9))
+    found = False
+    for o in scene.objects:
+        if o.type in ("MESH", "CURVE", "FONT", "SURFACE", "META") \
+                and not o.hide_render:
+            for corner in o.bound_box:
+                w = o.matrix_world @ mathutils.Vector(corner)
+                mins = mathutils.Vector(map(min, mins, w))
+                maxs = mathutils.Vector(map(max, maxs, w))
+                found = True
+    if not found:
+        raise ValueError("no renderable geometry for snapshot")
+    center = (mins + maxs) / 2.0
+    size = (maxs - mins)
+    maxdim = max(size) if max(size) > 0 else 10.0
+    view = p.get("view", "persp")
+    cam_data = bpy.data.cameras.new("WebUI_SnapCam")
+    cam = bpy.data.objects.new("WebUI_SnapCam", cam_data)
+    scene.collection.objects.link(cam)
+    dist = maxdim * 2.2
+    if view == "top":
+        cam.location = center + mathutils.Vector((0, 0, dist))
+        cam_data.type = "ORTHO"
+        cam_data.ortho_scale = maxdim * 1.15
+    elif view == "front":
+        cam.location = center + mathutils.Vector((0, -dist, 0))
+        cam_data.type = "ORTHO"
+        cam_data.ortho_scale = maxdim * 1.15
+    elif view == "right":
+        cam.location = center + mathutils.Vector((dist, 0, 0))
+        cam_data.type = "ORTHO"
+        cam_data.ortho_scale = maxdim * 1.15
+    else:  # persp: same 3/4 direction as the default WebUI camera
+        cam.location = center + mathutils.Vector(
+            (maxdim * 0.9, -maxdim * 0.9, maxdim * 0.6))
+    direction = center - cam.location
+    cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    if view == "top":
+        cam.rotation_euler = mathutils.Vector(
+            (0.0, -1.0, 0.0)).to_track_quat("-Z", "Y").to_euler() \
+            if False else cam.rotation_euler
+        # looking straight down: up vector ambiguity -> rotate 180 around Z
+        # is handled by track quat with Y up; keep default result.
+    old_cam = scene.camera
+    scene.camera = cam
+    try:
+        res = do_render(p, runtime_dir, out_name="snapshot.png")
+    finally:
+        scene.camera = old_cam
+        bpy.data.objects.remove(cam, do_unlink=True)
+        bpy.data.cameras.remove(cam_data)
+    res["view"] = view
+    return res
 
 
-def set_color(obj, hexcolor):
-    r, g, b = hex_to_rgb(hexcolor)
-    mat = None
-    if obj.data and getattr(obj.data, "materials", None) is not None:
-        if obj.data.materials and obj.data.materials[0]:
-            mat = obj.data.materials[0]
-        else:
-            mat = bpy.data.materials.new(name="WebUI_Material")
-            if obj.data.materials:
-                obj.data.materials[0] = mat
-            else:
-                obj.data.materials.append(mat)
-    if mat is None:
-        raise ValueError("object has no material slot: %s" % obj.name)
-    mat.diffuse_color = (r, g, b, 1.0)
-    if mat.use_nodes:
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
-        if bsdf:
-            bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
-    return mat.name
+# -------------------------------------------------------------- modifiers ---
+
+def add_modifier(obj, p):
+    mtype = p["mtype"]
+    md = obj.modifiers.new(name=mtype.title().replace("_", " "), type=mtype)
+    mp = p.get("params", {})
+    if mtype == "BEVEL":
+        if "width" in mp:
+            md.width = float(mp["width"])
+        if "segments" in mp:
+            md.segments = int(mp["segments"])
+    elif mtype == "SUBSURF":
+        if "levels" in mp:
+            md.levels = int(mp["levels"])
+            md.render_levels = int(mp["levels"])
+    elif mtype == "MIRROR":
+        axis = mp.get("axis", "X")
+        for i, a in enumerate("XYZ"):
+            md.use_axis[i] = (a == axis)
+    elif mtype == "ARRAY":
+        if "count" in mp:
+            md.count = int(mp["count"])
+        off = mp.get("offset", [1.2, 0.0, 0.0])
+        md.relative_offset_displace = tuple(float(v) for v in off)
+    elif mtype == "SOLIDIFY":
+        if "thickness" in mp:
+            md.thickness = float(mp["thickness"])
+        if "offset" in mp:
+            md.offset = float(mp["offset"])
+    return md.name
+
+
+# ------------------------------------------------------------------ main ----
+
+MUTATING_HINT = True  # server decides snapshots; every op below that sets
+                      # changed=True is persisted + re-exported
 
 
 def main():
@@ -159,7 +366,7 @@ def main():
             src = p["path"]
             ext = os.path.splitext(src)[1].lower()
             before = set(o.name for o in bpy.context.scene.objects)
-            if ext == ".glb" or ext == ".gltf":
+            if ext in (".glb", ".gltf"):
                 bpy.ops.import_scene.gltf(filepath=src)
             elif ext == ".obj":
                 bpy.ops.wm.obj_import(filepath=src)
@@ -170,31 +377,53 @@ def main():
                     bpy.ops.import_mesh.stl(filepath=src)
             else:
                 raise ValueError("unsupported import format: %s" % ext)
-            new = [o.name for o in bpy.context.scene.objects if o.name not in before]
-            result["imported_objects"] = new
+            result["imported_objects"] = [
+                o.name for o in bpy.context.scene.objects
+                if o.name not in before]
             changed = True
         elif op == "add_primitive":
             kind = p["kind"]
             loc = tuple(p.get("location", [0, 0, 0]))
             if kind == "cube":
                 bpy.ops.mesh.primitive_cube_add(location=loc)
-            elif kind == "sphere":
+            elif kind == "uv_sphere":
                 bpy.ops.mesh.primitive_uv_sphere_add(location=loc)
+            elif kind == "ico_sphere":
+                bpy.ops.mesh.primitive_ico_sphere_add(location=loc)
             elif kind == "cylinder":
                 bpy.ops.mesh.primitive_cylinder_add(location=loc)
-            elif kind == "plane":
-                bpy.ops.mesh.primitive_plane_add(location=loc)
             elif kind == "cone":
                 bpy.ops.mesh.primitive_cone_add(location=loc)
+            elif kind == "plane":
+                bpy.ops.mesh.primitive_plane_add(location=loc)
+            elif kind == "torus":
+                bpy.ops.mesh.primitive_torus_add(location=loc)
+            elif kind == "grid":
+                bpy.ops.mesh.primitive_grid_add(location=loc)
+            elif kind == "monkey":
+                bpy.ops.mesh.primitive_monkey_add(location=loc)
             elif kind == "text":
                 bpy.ops.object.text_add(location=loc)
                 bpy.context.object.data.body = p.get("text", "Text")
+            elif kind == "empty":
+                bpy.ops.object.empty_add(type="PLAIN_AXES", location=loc)
+            elif kind == "camera":
+                bpy.ops.object.camera_add(location=loc)
+            elif kind in ("light_point", "light_sun", "light_spot",
+                          "light_area"):
+                bpy.ops.object.light_add(
+                    type=kind.split("_", 1)[1].upper(), location=loc)
             else:
                 raise ValueError("unknown primitive: %s" % kind)
             result["created"] = bpy.context.object.name
             changed = True
         elif op == "select":
             select_only(p["name"])
+        elif op == "select_all":
+            action = p.get("action", "DESELECT")
+            if action not in ("SELECT", "DESELECT", "INVERT"):
+                raise ValueError("bad select action: %s" % action)
+            bpy.ops.object.select_all(action=action)
         elif op == "transform":
             obj = select_only(p["name"])
             if "location" in p:
@@ -203,6 +432,11 @@ def main():
                 obj.rotation_euler = [math.radians(v) for v in p["rotation"]]
             if "scale" in p:
                 obj.scale = p["scale"]
+            changed = True
+        elif op == "rename":
+            obj = select_only(p["name"])
+            obj.name = p["new_name"]
+            result["created"] = obj.name
             changed = True
         elif op == "duplicate":
             select_only(p["name"])
@@ -213,16 +447,111 @@ def main():
             select_only(p["name"])
             bpy.ops.object.delete()
             changed = True
-        elif op == "set_color":
+        elif op == "apply_transform":
             obj = select_only(p["name"])
-            result["material"] = set_color(obj, p["color"])
+            bpy.ops.object.transform_apply(
+                location=bool(p.get("location", False)),
+                rotation=bool(p.get("rotation", False)),
+                scale=bool(p.get("scale", False)))
+            changed = True
+        elif op == "clear_transform":
+            obj = select_only(p["name"])
+            what = p.get("what", "all")
+            if what in ("location", "all"):
+                obj.location = (0.0, 0.0, 0.0)
+            if what in ("rotation", "all"):
+                obj.rotation_euler = (0.0, 0.0, 0.0)
+            if what in ("scale", "all"):
+                obj.scale = (1.0, 1.0, 1.0)
+            changed = True
+        elif op == "shade":
+            obj = select_only(p["name"])
+            if obj.type != "MESH":
+                raise ValueError("shade applies to meshes only")
+            smooth = p.get("mode", "smooth") == "smooth"
+            for poly in obj.data.polygons:
+                poly.use_smooth = smooth
+            changed = True
+        elif op == "origin_to_geometry":
+            select_only(p["name"])
+            bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY",
+                                      center="BOUNDS")
+            changed = True
+        elif op == "set_color":  # v1 compatibility
+            obj = select_only(p["name"])
+            result["material"] = apply_material(obj, {"color": p["color"]})
+            changed = True
+        elif op == "set_material":
+            obj = select_only(p["name"])
+            result["material"] = apply_material(obj, p)
+            changed = True
+        elif op == "add_modifier":
+            obj = select_only(p["name"])
+            result["modifier"] = add_modifier(obj, p)
+            changed = True
+        elif op == "apply_modifier":
+            obj = select_only(p["name"])
+            bpy.ops.object.modifier_apply(modifier=p["modifier"])
+            changed = True
+        elif op == "remove_modifier":
+            obj = select_only(p["name"])
+            bpy.ops.object.modifier_remove(modifier=p["modifier"])
+            changed = True
+        elif op == "set_visibility":
+            obj = bpy.data.objects.get(p["name"])
+            if obj is None:
+                raise ValueError("object not found: %s" % p["name"])
+            if "hide_viewport" in p:
+                obj.hide_viewport = bool(p["hide_viewport"])
+            if "hide_render" in p:
+                obj.hide_render = bool(p["hide_render"])
+            changed = True
+        elif op == "isolate":
+            target = bpy.data.objects.get(p["name"])
+            if target is None:
+                raise ValueError("object not found: %s" % p["name"])
+            for o in bpy.context.scene.objects:
+                if o is target:
+                    o.hide_viewport = False
+                    o.hide_render = False
+                elif o.type in ("LIGHT", "CAMERA"):
+                    # keep lights/camera functional: isolating the subject
+                    # must not black out the render
+                    continue
+                else:
+                    o.hide_viewport = True
+                    o.hide_render = True
+            result["isolated"] = target.name
+            changed = True
+        elif op == "show_all":
+            for o in bpy.context.scene.objects:
+                o.hide_viewport = False
+                o.hide_render = False
+            changed = True
+        elif op == "set_world":
+            scene = bpy.context.scene
+            if "color" in p and p["color"]:
+                if scene.world is None:
+                    scene.world = bpy.data.worlds.new("WebUI_World")
+                scene.world.color = hex_to_rgb(p["color"])
+                if scene.world.use_nodes:
+                    bg = scene.world.node_tree.nodes.get("Background")
+                    if bg:
+                        bg.inputs[0].default_value = (
+                            *hex_to_rgb(p["color"]), 1.0)
+            if "film_transparent" in p:
+                scene.render.film_transparent = bool(p["film_transparent"])
+            changed = True
+        elif op == "set_render_settings":
+            apply_render_params(bpy.context.scene, p)
             changed = True
         elif op == "render":
             result.update(do_render(p, runtime_dir))
+        elif op == "snapshot":
+            result.update(do_snapshot(p, runtime_dir))
         elif op == "save_copy":
             bpy.ops.wm.save_as_mainfile(filepath=p["path"])
             result["saved"] = p["path"]
-            # keep editing the working copy afterwards
             bpy.ops.wm.open_mainfile(filepath=current_blend)
         else:
             raise ValueError("unknown op: %s" % op)
