@@ -22,7 +22,11 @@ scuro — e dietro pilota il **Blender vero** installato sulla macchina.
   coerente con la scena.
 - `source/frontend/index.html` — pagina singola stile editor Blender;
   viewport **three.js** (GLTFLoader + OrbitControls, CDN jsdelivr).
-  PWA-lite: manifest + icone, "Installa app" da Chrome.
+  PWA installabile: manifest (nome "Blender", icone 192/512/maskable)
+  + service worker `source/frontend/sw.js` servito a `/sw.js`,
+  strategia network-first (la cache e solo un fallback offline della
+  shell: non puo mai servire una versione vecchia). "Installa app"
+  da Chrome, sul telefono come WebAPK standalone.
 - `examples/` — scene di esempio **versionate** (tracciate in Git).
   Default: `osprey.blend`, il convertiplano a mattoncini ricreato dalla
   foto di John. È l'unico `.blend` tracciato: eccezione esplicita e

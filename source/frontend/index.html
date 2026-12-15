@@ -7,13 +7,20 @@
 <title>Blender — Web UI</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
 <script>
-/* Self-heal, part 1: this app ships no service worker and the server sends
-   Cache-Control: no-store on everything, but a registration or cache left
-   on this origin by any older experiment would keep serving a stale page
-   forever. Drop both on every load; harmless when there are none. */
-if("serviceWorker" in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});}).catch(function(){});}
-if(window.caches&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}
+/* PWA + self-heal, part 1: register this app's own service worker
+   (/sw.js, network-first: online it always serves the network answer,
+   the cache is only an offline fallback for the shell, so it can never
+   pin a stale version). Registrations pointing at any OTHER script are
+   leftovers of older experiments on this origin: drop only those. */
+if("serviceWorker" in navigator){
+  navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){
+    var w=r.active||r.installing||r.waiting; var u=w?w.scriptURL:"";
+    if(u&&u.indexOf("/sw.js")<0){r.unregister();}
+  });}).catch(function(){});
+  navigator.serviceWorker.register("/sw.js").catch(function(){});
+}
 </script>
 <script type="importmap">
 {"imports":{

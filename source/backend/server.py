@@ -315,6 +315,11 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(u.path)
         if path == "/favicon.ico":
             self.serve_file(os.path.join(FRONTEND, "icon-192.png"))
+        elif path == "/sw.js":
+            # served at root so the worker's scope is "/" (a worker under
+            # /static/ could only control /static/); send_bytes already
+            # sets Cache-Control: no-store, so updates are picked up at once
+            self.serve_file(os.path.join(FRONTEND, "sw.js"))
         elif path == "/" or path == "/index.html":
             self.serve_index()
         elif path == "/api/build":
