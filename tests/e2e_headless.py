@@ -121,6 +121,7 @@ class CDP:
     def __init__(self):
         self.ws = None; self._id = 0; self._pending = {}
         self.console_errors = []; self._task = None
+        self.bad_responses = []
 
     async def connect(self):
         for _ in range(80):
@@ -141,6 +142,18 @@ class CDP:
             msg = json.loads(raw)
             if "id" in msg and msg["id"] in self._pending:
                 self._pending.pop(msg["id"]).set_result(msg)
+            elif msg.get("method") == "Network.requestWillBeSent":
+                rq = msg["params"]["request"]
+                if rq.get("postData"):
+                    self._req_body = getattr(self, "_req_body", {})
+                    self._req_body[msg["params"]["requestId"]] = rq["postData"][:160]
+            elif msg.get("method") == "Network.responseReceived":
+                r = msg["params"]["response"]
+                if r.get("status", 0) >= 400:
+                    body = getattr(self, "_req_body", {}).get(
+                        msg["params"]["requestId"], "")
+                    self.bad_responses.append(
+                        f"{r['status']} {r.get('url', '')} body={body}")
             elif msg.get("method") == "Runtime.exceptionThrown":
                 d = msg["params"]["exceptionDetails"]
                 self.console_errors.append(
@@ -247,6 +260,7 @@ async def main():
         await c.connect()
         await c.send("Page.enable"); await c.send("Runtime.enable")
         await c.send("Log.enable"); await c.send("DOM.enable")
+        await c.send("Network.enable")
         await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
                      deviceScaleFactor=2, mobile=True)
         await c.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
@@ -495,6 +509,8 @@ async def main():
                f"content={content_fraction(s11):.3f} meshes={mc11}")
         report("console errors total", len(c.console_errors) == 0,
                f"{len(c.console_errors)} {c.console_errors[:3]}")
+        report("HTTP >=400 responses", len(c.bad_responses) == 0,
+               f"{len(c.bad_responses)} {c.bad_responses[:4]}")
     finally:
         try:
             await c.close()
