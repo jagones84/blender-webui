@@ -2,13 +2,13 @@
 """Blender Web UI v2 - generic web frontend for the real Blender on this host.
 
 Stdlib-only HTTP server. It drives the installed Blender binary headless
-(bpy) on a working scene (runtime/current.blend): every action runs
+(bpy) on a working scene (data/current.blend): every action runs
 `blender -b current.blend --python blender_op.py -- job.json result.json`,
 which mutates + saves the scene, re-exports the glTF viewport model and
 returns the object list. Renders run in Cycles on the GPU (OptiX) or Eevee.
 
 Undo/redo: before every mutating action the server snapshots
-runtime/current.blend into runtime/history/; undo/redo swap those
+data/current.blend into data/history/; undo/redo swap those
 snapshots back in and re-export the viewport model. Real undo for the
 actions this UI performs (Blender's own edit-mode undo stack is not
 reachable headless).
@@ -24,17 +24,20 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-ROOT = os.environ.get("WEBUI_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.environ.get("WEBUI_ROOT", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 BLENDER = os.environ.get("BLENDER_BIN", os.path.expanduser(
     "~/opt/blender-5.3.0-linux-arm64-preview-build-1/blender"))
 PORT = int(os.environ.get("WEBUI_PORT", "8082"))
-FRONTEND = os.path.join(ROOT, "frontend")
-SCENES = os.path.join(ROOT, "scenes")
-RUNTIME = os.path.join(ROOT, "runtime")
-CURRENT = os.path.join(RUNTIME, "current.blend")
-OP_SCRIPT = os.path.join(ROOT, "backend", "blender_op.py")
-DEFAULT_SCENE = os.path.join(SCENES, "osprey.blend")
-HISTORY_DIR = os.path.join(RUNTIME, "history")
+FRONTEND = os.path.join(ROOT, "source", "frontend")
+EXAMPLES = os.path.join(ROOT, "examples")
+DATA = os.path.join(ROOT, "data")
+OUTPUTS = os.path.join(ROOT, "outputs")
+USER_SCENES = os.path.join(DATA, "scenes")
+UPLOADS = os.path.join(DATA, "uploads")
+CURRENT = os.path.join(DATA, "current.blend")
+OP_SCRIPT = os.path.join(ROOT, "source", "backend", "blender_op.py")
+DEFAULT_SCENE = os.path.join(EXAMPLES, "osprey.blend")
+HISTORY_DIR = os.path.join(DATA, "history")
 HISTORY_INDEX = os.path.join(HISTORY_DIR, "index.json")
 HISTORY_MAX = 40
 LOCK = threading.Lock()
@@ -143,17 +146,17 @@ HISTORY = None  # set in main()
 
 
 def ensure_runtime():
-    os.makedirs(RUNTIME, exist_ok=True)
-    os.makedirs(SCENES, exist_ok=True)
+    for d in (DATA, OUTPUTS, HISTORY_DIR, USER_SCENES, UPLOADS, EXAMPLES):
+        os.makedirs(d, exist_ok=True)
     if not os.path.exists(CURRENT) and os.path.exists(DEFAULT_SCENE):
         shutil.copyfile(DEFAULT_SCENE, CURRENT)
 
 
 def run_blender(op, params=None, timeout=180):
     """Run one bpy job on the working scene; return parsed result dict."""
-    job = {"op": op, "params": params or {}}
-    job_path = os.path.join(RUNTIME, "job.json")
-    res_path = os.path.join(RUNTIME, "result.json")
+    job = {"op": op, "params": params or {}, "outputs_dir": OUTPUTS}
+    job_path = os.path.join(DATA, "job.json")
+    res_path = os.path.join(DATA, "result.json")
     with open(job_path, "w") as f:
         json.dump(job, f)
     if os.path.exists(res_path):
@@ -161,7 +164,7 @@ def run_blender(op, params=None, timeout=180):
     cmd = [BLENDER, "-b", CURRENT, "--python", OP_SCRIPT, "--", job_path, res_path]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     log_tail = (proc.stdout + proc.stderr)[-3000:]
-    with open(os.path.join(RUNTIME, "last_blender.log"), "w") as f:
+    with open(os.path.join(OUTPUTS, "last_blender.log"), "w") as f:
         f.write(proc.stdout + proc.stderr)
     if not os.path.exists(res_path):
         return {"ok": False, "op": op, "error": "blender produced no result", "log": log_tail}
@@ -171,14 +174,32 @@ def run_blender(op, params=None, timeout=180):
     return result
 
 
+SCENE_EXTS = (".blend", ".glb", ".gltf", ".obj", ".stl")
+
+
 def list_scenes():
+    """Example scenes (examples/, tracked) as bare names; user scenes saved
+    at runtime (data/scenes/, gitignored) prefixed with 'user/'."""
     out = []
-    for base, _dirs, files in os.walk(SCENES):
-        for fn in sorted(files):
-            if fn.lower().endswith((".blend", ".glb", ".gltf", ".obj", ".stl")):
-                rel = os.path.relpath(os.path.join(base, fn), SCENES)
-                out.append(rel)
-    return out
+    for base in (EXAMPLES, USER_SCENES):
+        for root, _dirs, files in os.walk(base):
+            for fn in sorted(files):
+                if fn.lower().endswith(SCENE_EXTS):
+                    rel = os.path.relpath(os.path.join(root, fn), base)
+                    out.append(rel if base == EXAMPLES else "user/" + rel)
+    return sorted(out)
+
+
+def resolve_scene(rel):
+    """Resolve a name from list_scenes() to an absolute path, or None."""
+    if rel.startswith("user/"):
+        base, sub = USER_SCENES, rel[len("user/"):]
+    else:
+        base, sub = EXAMPLES, rel
+    full = os.path.normpath(os.path.join(base, sub))
+    if not full.startswith(base) or not os.path.isfile(full):
+        return None
+    return full
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -227,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/scenes":
             self.send_json({"ok": True, "scenes": list_scenes()})
         elif path == "/api/log":
-            logp = os.path.join(RUNTIME, "last_blender.log")
+            logp = os.path.join(OUTPUTS, "last_blender.log")
             txt = ""
             if os.path.exists(logp):
                 with open(logp) as f:
@@ -246,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self.send_json({"ok": False, "error": "no scene"}, 404)
                 else:
-                    self.serve_file(os.path.join(RUNTIME, allowed[name]))
+                    self.serve_file(os.path.join(OUTPUTS, allowed[name]))
             else:
                 self.send_json({"ok": False, "error": "forbidden"}, 403)
         elif path.startswith("/static/"):
@@ -271,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
             if ext not in (".blend", ".glb", ".gltf", ".obj", ".stl"):
                 self.send_json({"ok": False, "error": "unsupported file type %s" % ext}, 400)
                 return
-            dest_dir = os.path.join(SCENES, "uploads")
+            dest_dir = UPLOADS
             os.makedirs(dest_dir, exist_ok=True)
             dest = os.path.join(dest_dir, name)
             with open(dest, "wb") as f:
@@ -311,8 +332,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if op == "open_scene":
                     rel = params.get("scene", "")
-                    full = os.path.normpath(os.path.join(SCENES, rel))
-                    if not full.startswith(SCENES) or not os.path.isfile(full):
+                    full = resolve_scene(rel)
+                    if not full:
                         self.send_json({"ok": False, "error": "scene not found"}, 404)
                         return
                     HISTORY.push_before_mutation()
@@ -326,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
                     name = os.path.basename(params.get("name", "scene_copy.blend"))
                     if not name.endswith(".blend"):
                         name += ".blend"
-                    r = run_blender("save_copy", {"path": os.path.join(SCENES, name)})
+                    r = run_blender("save_copy", {"path": os.path.join(USER_SCENES, name)})
                 elif op in ("render", "snapshot"):
                     r = run_blender(op, params, timeout=900)
                 elif op in PASSTHROUGH_OPS:
@@ -347,7 +368,7 @@ def main():
     global HISTORY
     ensure_runtime()
     HISTORY = History()
-    if not os.path.exists(os.path.join(RUNTIME, "current.glb")) and os.path.exists(CURRENT):
+    if not os.path.exists(os.path.join(OUTPUTS, "current.glb")) and os.path.exists(CURRENT):
         with LOCK:
             run_blender("export")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)

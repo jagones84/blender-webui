@@ -1,0 +1,59 @@
+# Matrice funzioni e limiti — Blender Web UI
+
+Estratto dal README (v2) e mantenuto qui come documento di riferimento.
+
+## Matrice funzioni (riferimento: Blender Manual ufficiale)
+
+Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
+
+| Funzione ufficiale (sezione Manual) | Stato |
+|---|---|
+| Add ▸ Mesh: Cube, UV Sphere, Ico Sphere, Cylinder, Cone, Plane, Torus, Grid, Monkey | ✅ fatto |
+| Add ▸ Text, Empty, Camera | ✅ fatto |
+| Add ▸ Light: Point, Sun, Spot, Area | ✅ fatto |
+| Object ▸ Rename, Duplicate, Delete | ✅ fatto |
+| Object ▸ Select All / Deselect All | ✅ fatto |
+| Object ▸ Transform (Location/Rotation/Scale numeriche) | ✅ fatto |
+| Object ▸ Apply (Location/Rotation/Scale) | ✅ fatto |
+| Object ▸ Clear (Location/Rotation/Scale/All) | ✅ fatto |
+| Object ▸ Shade Smooth / Shade Flat | ✅ fatto |
+| Object ▸ Set Origin ▸ Origin to Geometry | ✅ fatto |
+| Modifiers: Bevel (width/segments) add/apply/remove | ✅ fatto |
+| Modifiers: Subdivision Surface (levels) add/apply/remove | ✅ fatto |
+| Modifiers: Mirror (axis) add/apply/remove | ✅ fatto |
+| Modifiers: Array (count) add/apply/remove | ✅ fatto |
+| Modifiers: Solidify (thickness/offset) add/apply/remove | ✅ fatto |
+| Materials ▸ Principled: Base Color, Metallic, Roughness, Emission (+strength), Alpha | ✅ fatto |
+| Object ▸ Visibility: hide viewport/render per oggetto (occhio Outliner) | ✅ fatto |
+| View Layer ▸ Isolate (equivalente web di Local View) | ✅ fatto (scena-intero, v. limiti) |
+| Scene ▸ World color, Film Transparent | ✅ fatto |
+| Render ▸ Motore Cycles (GPU OptiX) / Eevee | ✅ fatto |
+| Render ▸ Samples, risoluzione preset 540p/720p/1080p | ✅ fatto |
+| Render ▸ Viste rapide Front/Top/Right/Prospettiva (snapshot PNG da camera temporanea) | ✅ fatto |
+| Edit ▸ Undo / Redo | ✅ fatto (snapshot .blend lato server) |
+| File ▸ Open (.blend da scenes/), Import (.glb/.obj/.stl), Upload, Save copy, Download .glb/.blend | ✅ fatto (da v1) |
+| Edit Mode (vertici/edge/face interattivo) | ❌ non possibile: richiede interazione continua col viewport EEVEE e la selection mode di Blender; via job headless una-per-azione non è riproducibile in modo sensato |
+| Sculpt Mode | ❌ non possibile via headless (pennello interattivo in tempo reale) |
+| Geometry Nodes / Shader Editor / Compositor interattivi | ❌ editor a nodi interattivi: non riprodotti; i materiali Principled base sono esposti nel pannello |
+| Animation / Graph Editor / keyframe | ❌ la timeline è decorativa (dichiarato in UI): niente playback né keyframe via headless in questa UI |
+| Grease Pencil | ❌ strumento di disegno interattivo, fuori scope headless |
+| UV Editing | ❌ editor 2D interattivo non riprodotto |
+| Altri modificatori (Boolean, Decimate, Remesh, ...) | ⚠️ non esposti in v2: tecnicamente aggiungibili con lo stesso meccanismo add/apply/remove, non ancora mappati in UI |
+| Local View per-collezione / collezioni annidate | ⚠️ l'isolamento è sull'intera scena; l'Outliner è piatto (niente gerarchia collezioni) |
+
+## Limiti onesti
+
+- Non è l'editor Blender completo (v. matrice): modellazione = operazioni
+  su oggetti via bpy, una alla volta.
+- Ogni azione rilancia Blender headless: latenza di qualche secondo
+  (render escluso). Il viewport three.js è un'anteprima glTF della scena,
+  non il viewport EEVEE in tempo reale; il render vero è il PNG
+  Cycles/Eevee.
+- Eevee su questa build 5.3: il nome motore è `BLENDER_EEVEE` (l'enum
+  `_NEXT` di 4.2–4.5 non esiste più); render headless verificato.
+- Isola: luci e camera non vengono mai nascosti (servono al render).
+- Le tab workspace e i menu testuali ricreano l'aspetto dell'editor ma
+  non cambiano modalità: le funzioni sono quelle della matrice.
+- Scene senza camera/luci: per il render ne vengono aggiunte di servizio
+  (`WebUI_Camera`/`WebUI_Sun`).
+- Solo tailnet (Tailscale Serve), nessun accesso pubblico.
