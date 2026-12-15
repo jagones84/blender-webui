@@ -7,7 +7,7 @@ Taps EVERY button of the left rail with real touch events (mobile viewport
   - a tap actually reaches the button (capture-phase counters + elementFromPoint)
   - the button becomes the active one (.on class, computed style)
   - the global tool state is set: window.__activeTool === <tool> and
-    document.body.dataset.tool === <tool>   (convention: see README)
+    document.body.dataset.activeTool === <tool>   (convention: see README)
   - zero console errors for the whole run
 
 Usage: python3 tests/test_toolbar_touch.py [--base http://127.0.0.1:8091]
@@ -165,7 +165,7 @@ async def main():
                 const probe = window.__tapProbe['{key.replace("'", "")}'] || null;
                 return {{on: el ? el.classList.contains('on') : null,
                          activeTool: window.__activeTool || null,
-                         bodyTool: document.body.dataset.tool || null,
+                         bodyTool: document.body.dataset.activeTool || null,
                          probe}}; }})()""")
             title2tool = {"Select Box": "select", "Cursor": "cursor", "Move": "move",
                           "Rotate": "rotate", "Scale": "scale", "Transform": "transform",

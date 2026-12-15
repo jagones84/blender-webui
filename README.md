@@ -145,7 +145,7 @@ Lo strumento armato vive in UN solo posto:
 - `window.__activeTool` — stringa, uno dei nomi in `TOOLS`. È la fonte di
   verità: il viewport la legge all'inizio di ogni drag a un dito per
   decidere cosa fa il drag (orbita / sposta / ruota / scala ...).
-- `document.body.dataset.tool` — specchio per CSS e debug.
+- `document.body.dataset.activeTool` — specchio per CSS e debug.
 - `setActiveTool(name)` (anche `window.__setActiveTool`) — unico scrittore:
   aggiorna la variabile, il dataset e lo stato visivo `.on`/`aria-pressed`.
 
