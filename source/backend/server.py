@@ -48,6 +48,11 @@ HISTORY_DIR = os.path.join(DATA, "history")
 HISTORY_INDEX = os.path.join(HISTORY_DIR, "index.json")
 HISTORY_MAX = 40
 LOCK = threading.Lock()
+# Last known scene state (the "state" dict every blender_op result carries).
+# Read-only endpoints serve this cache instead of queueing behind LOCK while
+# a long bpy job (render/export) runs: bpy jobs stay strictly serialized
+# (they share job.json/result.json/current.blend), but reads must not freeze.
+STATE_CACHE = {"state": None, "at": 0.0}
 
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
         ".png": "image/png", ".jpg": "image/jpeg", ".glb": "model/gltf-binary",
@@ -239,6 +244,9 @@ def run_blender(op, params=None, timeout=180):
     with open(res_path) as f:
         result = json.load(f)
     result["log_tail"] = log_tail
+    if result.get("ok") and isinstance(result.get("state"), dict):
+        STATE_CACHE["state"] = result["state"]
+        STATE_CACHE["at"] = time.time()
     return result
 
 
@@ -325,8 +333,19 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/build":
             self.send_json({"ok": True, "build": build_id()})
         elif path == "/api/state":
-            with LOCK:
-                r = run_blender("state")
+            # Never queue behind a long bpy job when a cached state exists:
+            # answer at once with the last known state, flagged stale.
+            if LOCK.acquire(blocking=False):
+                try:
+                    r = run_blender("state")
+                finally:
+                    LOCK.release()
+            elif STATE_CACHE["state"] is not None:
+                r = {"ok": True, "op": "state", "state": STATE_CACHE["state"],
+                     "stale": True, "busy": True}
+            else:
+                with LOCK:
+                    r = run_blender("state")
             r["history"] = HISTORY.counts()
             self.send_json(r)
         elif path == "/api/history":

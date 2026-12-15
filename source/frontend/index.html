@@ -1207,7 +1207,19 @@ setInterval(refreshPhotoJobs,8000); refreshPhotoJobs();
 
 /* -------------------------------------------------------------- backend -- */
 function setStatus(msg, cls){const s=$("statuspill");s.textContent=msg;s.className=cls||"";s.id="statuspill";if(cls)s.classList.add(cls);}
-function setBusy(b){busy=b;document.querySelectorAll("button").forEach(x=>x.disabled=b);}
+function setBusy(b){
+  busy=b;
+  document.body.classList.toggle("busy",b);
+  /* Busy disables ONLY the controls that launch bpy jobs (#props actions,
+     header/timeline job buttons). Rail tools, drawer, panels and viewport
+     controls stay alive while Blender works: the server serializes bpy
+     jobs anyway, so extra input queues instead of freezing the whole UI
+     (the old setBusy disabled every <button> on the page). */
+  document.querySelectorAll(
+    "#props button, #props input, #props select, #renderbtn, #openscene, " +
+    "#uploadbtn, .timeline button")
+    .forEach(x=>x.disabled=b);
+}
 let lastHistory={undo:0,redo:0};
 
 async function api(op, params={}, timeoutMs=240000){

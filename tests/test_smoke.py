@@ -29,6 +29,24 @@ def backend_up():
         return False
 
 
+
+class BusyLockContractTest(unittest.TestCase):
+    """Regression contract (merge of the three worker branches + lock fix):
+    reads must not freeze behind the global bpy lock, and the frontend
+    busy state must not disable every button on the page."""
+
+    def test_state_endpoint_serves_cache_while_bpy_busy(self):
+        src = open(os.path.join(ROOT, "source", "backend", "server.py")).read()
+        self.assertIn("STATE_CACHE", src)
+        self.assertIn("LOCK.acquire(blocking=False)", src)
+        self.assertIn('"stale": True', src)
+
+    def test_frontend_busy_does_not_disable_all_buttons(self):
+        html = open(os.path.join(ROOT, "source", "frontend", "index.html")).read()
+        self.assertNotIn('querySelectorAll("button")', html)
+        self.assertIn("#props button", html)
+
+
 class LayoutTest(unittest.TestCase):
     def test_tracked_layout(self):
         for rel in ("source/backend/server.py", "source/backend/blender_op.py",
