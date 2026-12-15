@@ -35,6 +35,24 @@ class LayoutTest(unittest.TestCase):
                     "data/.gitkeep", "outputs/.gitkeep", "scripts/install_service.sh"):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
 
+    def test_v3_viewport_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # mobile: viewport is the base layer, full screen; panels are drawers
+        self.assertIn("100dvh", html)
+        self.assertIn("aside.open", html)
+        # orbit around the touched point: pointerdown raycast moves the target
+        self.assertIn("desiredTarget", html)
+        self.assertIn("intersectObject", html)
+        # initial target = real bounding-box centre of the loaded model
+        self.assertIn("getBoundingSphere", html)
+        # unlimited zoom + damping stay
+        self.assertIn("controls.minDistance=0", html)
+        self.assertIn("controls.maxDistance=Infinity", html)
+        self.assertIn("controls.enableDamping=true", html)
+        # real inline SVG icons, no emoji tool icons in the rail
+        self.assertIn("const IC=", html)
+
     def test_gitignore_covers_runtime(self):
         with open(os.path.join(ROOT, ".gitignore")) as f:
             gi = f.read()
