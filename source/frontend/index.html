@@ -448,6 +448,32 @@ const IC={
 };
 function icon(name){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+IC[name]+"</svg>"; }
 function setIcon(el,name){ if(el) el.innerHTML=icon(name); }
+
+/* ------------------------------------------------------- active tool --
+   CONVENTION (feat/tool-drag, Worker 2): the active tool is a plain string,
+   one of: select cursor move rotate scale transform annotate measure.
+   Single source of truth: window.__activeTool, mirrored to
+   document.body.dataset.activeTool and to the .on class of the rail button
+   carrying data-tool="<name>". Change it ONLY via setActiveTool(name)
+   (module scope, also window.__setActiveTool): it updates every mirror and
+   fires a "bwui:toolchange" CustomEvent on window. MERGE NOTE for Worker
+   1's rail work: rail buttons must render with data-tool="<name>" and call
+   __setActiveTool on click; readers use window.__activeTool /
+   window.__getActiveTool(). */
+let activeTool = "select";
+function setActiveTool(name){
+  if(!TOOLS.some(([n]) => n === name)) return false;
+  activeTool = name;
+  window.__activeTool = name;
+  document.body.dataset.activeTool = name;
+  rail.querySelectorAll(".tool[data-tool]").forEach(
+    x => x.classList.toggle("on", x.dataset.tool === name));
+  window.dispatchEvent(new CustomEvent("bwui:toolchange", {detail:{tool:name}}));
+  return true;
+}
+window.__setActiveTool = setActiveTool;
+window.__getActiveTool = () => activeTool;
+window.__activeTool = "select";
 /* toolbar rail */
 const TOOLS=[["select","Select Box"],["cursor","Cursor"],["move","Move"],["rotate","Rotate"],
              ["scale","Scale"],["transform","Transform"],["annotate","Annotate"],["measure","Measure"]];
@@ -455,7 +481,8 @@ const rail=$("toolbar");
 TOOLS.forEach(([n,t],i)=>{
   const d=document.createElement("div");
   d.className="tool"+(i===0?" on":""); d.title=t; d.innerHTML=icon(n);
-  d.onclick=()=>{ rail.querySelectorAll(".tool").forEach(x=>x.classList.remove("on")); d.classList.add("on"); };
+  d.dataset.tool=n;
+  d.onclick=()=>setActiveTool(n);
   rail.append(d);
 });
 /* rail: Foto -> Modello (apre il drawer sulla sezione foto) */
@@ -465,6 +492,7 @@ TOOLS.forEach(([n,t],i)=>{
   pb.onclick=()=>{ $("sidepanel").classList.add("open"); refreshPhotoJobs();
     setTimeout(()=>{ const p=$("photopanel"); if(p) p.scrollIntoView({behavior:"smooth"}); },60); };
   rail.append(pb); }
+setActiveTool("select");
 setIcon($("gesturebtn"),"help"); setIcon($("gestureclose"),"x");
 $("gesturebtn").onclick=()=>$("gesturehelp").classList.toggle("gone");
 $("gestureclose").onclick=()=>$("gesturehelp").classList.add("gone");
@@ -658,6 +686,147 @@ renderer.domElement.addEventListener("pointerup",e=>{
   if(n && n.name){ selected=n.name; const o=lastState.objects.find(x=>x.name===selected);
     if(o) fillProps(o); applyState({state:lastState,history:lastHistory}); selectRemote(selected); }
 });
+
+/* ------------------------------------------- tool-driven 1-finger drag --
+   The ACTIVE TOOL decides what a single-finger / left-mouse drag in the
+   viewport does (John's rule: the left rail panels choose the drag action):
+     select    : tap selects, drag orbits around the touched point (default)
+     cursor    : tap/drag places the 3D cursor on the touched model point;
+                 the orbit target follows it (camera keeps its offset)
+     move      : drag translates the SELECTED object on the view plane
+     rotate    : horizontal drag rotates the SELECTED object around the
+                 world up axis (three.js +Y == Blender +Z) through its centre
+     scale     : drag right/up grows, left/down shrinks the SELECTED object
+                 (uniform; factor = exp(px * 0.005), clamped 0.05..20)
+     transform : combined tool, no gizmo in this UI -> drag behaves as move
+     annotate / measure : not implemented -> drag orbits (safe fallback)
+   A transform drag starts ONLY when the pointer hits the selected object;
+   a drag starting anywhere else orbits as usual. During a transform/cursor
+   drag OrbitControls is disabled (the camera cannot orbit) and the raycast
+   retarget is cancelled; on release the result is persisted through the
+   existing "transform" API op (Blender units: location m, rotation DEGREES,
+   scale unitless) exactly like the Properties panel, then the GLB reloads.
+   A second finger cancels the drag (live transform reverted) and hands the
+   gesture back to OrbitControls (2-finger pan / pinch zoom unchanged).
+   Axis mapping three->Blender for world deltas: (x, -z, y). Rotation:
+   premultiplying the Blender quaternion by a +Z rotation; the Euler is
+   recomposed with THREE order "ZYX", which matches Blender's intrinsic
+   'XYZ' Euler convention. Parented objects: deltas are applied in world
+   space and written to the object's local location (same approximation
+   the Properties panel makes). */
+const cursorMark = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14),
+  new THREE.MeshBasicMaterial({color:0xea7600, depthTest:false,
+    transparent:true, opacity:0.95}));
+cursorMark.renderOrder = 999; cursorMark.visible = false;
+cursorMark.name = "__bwui_cursor";
+scene3.add(cursorMark);
+const TRANSFORM_TOOLS = ["move", "rotate", "scale", "transform"];
+let toolDrag = null, cursorDrag = false;
+function selNode(){ return selected ? nodeByName[selected] : null; }
+function stateOf(name){ return ((lastState && lastState.objects) || []).find(o => o.name === name); }
+function hitSelected(e){
+  const n = selNode(); if(!n) return null;
+  const hit = pickPoint(e); if(!hit) return null;
+  let o = hit.object;
+  while(o){ if(o === n) return hit; o = o.parent; }
+  return null;
+}
+function placeCursor(point){
+  cursorMark.position.copy(point); cursorMark.visible = true;
+  const delta = point.clone().sub(controls.target);
+  camera3.position.add(delta); controls.target.copy(point);
+  desiredTarget = null;
+}
+renderer.domElement.addEventListener("pointerdown", e => {
+  if(e.button !== undefined && e.button > 0) return;
+  if(activePointers.size > 1){ endToolDrag(false); cursorDrag = false; return; }
+  if(activeTool === "cursor"){
+    const hit = pickPoint(e);
+    if(hit){ placeCursor(hit.point.clone()); cursorDrag = true;
+             controls.enabled = false; downPos = null; }
+    return;
+  }
+  if(!TRANSFORM_TOOLS.includes(activeTool)) return;
+  const hit = hitSelected(e); if(!hit) return;      /* miss -> orbit */
+  const node = selNode(), st = stateOf(selected);
+  if(!node || !st) return;
+  const camDir = camera3.getWorldDirection(new THREE.Vector3());
+  const worldPos = node.getWorldPosition(new THREE.Vector3());
+  toolDrag = { tool: activeTool === "transform" ? "move" : activeTool,
+    name: selected, node,
+    startX: e.clientX, startY: e.clientY, lastX: e.clientX, moved: 0,
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPos),
+    startPoint: hit.point.clone(), startWorld: worldPos,
+    startPos: node.position.clone(), startQuat: node.quaternion.clone(),
+    startScale: node.scale.clone(),
+    startLoc: [...st.location], startRot: [...st.rotation],
+    startScaleB: [...st.scale], totalAngle: 0, factor: 1 };
+  controls.enabled = false; desiredTarget = null; downPos = null;
+});
+renderer.domElement.addEventListener("pointermove", e => {
+  if(cursorDrag){
+    const hit = pickPoint(e);
+    if(hit) placeCursor(hit.point.clone());
+    return;
+  }
+  if(!toolDrag) return;
+  const d = toolDrag, node = d.node;
+  d.moved = Math.max(d.moved, Math.hypot(e.clientX - d.startX, e.clientY - d.startY));
+  if(d.tool === "move"){
+    const r = renderer.domElement.getBoundingClientRect();
+    const nd = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1,
+                                 -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(nd, camera3);
+    const p = new THREE.Vector3();
+    if(ray.ray.intersectPlane(d.plane, p)){
+      const target = d.startWorld.clone().add(p.clone().sub(d.startPoint));
+      if(node.parent) node.position.copy(node.parent.worldToLocal(target));
+      else node.position.copy(target);
+    }
+  } else if(d.tool === "rotate"){
+    const dth = (e.clientX - d.lastX) * 0.01; d.lastX = e.clientX;
+    node.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), dth);
+    d.totalAngle += dth;
+  } else if(d.tool === "scale"){
+    const px = (e.clientX - d.startX) - (e.clientY - d.startY);
+    d.factor = Math.min(20, Math.max(0.05, Math.exp(px * 0.005)));
+    node.scale.copy(d.startScale).multiplyScalar(d.factor);
+  }
+});
+function endToolDrag(commit){
+  if(cursorDrag){ cursorDrag = false; controls.enabled = true; }
+  if(!toolDrag) return;
+  const d = toolDrag; toolDrag = null; controls.enabled = true;
+  if(!commit){                       /* cancelled: revert the live node */
+    d.node.position.copy(d.startPos);
+    d.node.quaternion.copy(d.startQuat);
+    d.node.scale.copy(d.startScale);
+    return;
+  }
+  if(d.moved < 3) return;            /* a tap, not a drag: nothing to save */
+  const p = { name: d.name, location: [...d.startLoc],
+              rotation: [...d.startRot], scale: [...d.startScaleB] };
+  if(d.tool === "move"){
+    const dw = d.node.getWorldPosition(new THREE.Vector3()).sub(d.startWorld);
+    p.location = [d.startLoc[0] + dw.x, d.startLoc[1] - dw.z, d.startLoc[2] + dw.y];
+  } else if(d.tool === "rotate"){
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+      THREE.MathUtils.degToRad(d.startRot[0]),
+      THREE.MathUtils.degToRad(d.startRot[1]),
+      THREE.MathUtils.degToRad(d.startRot[2]), "ZYX"));
+    q.premultiply(new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 0, 1), d.totalAngle));
+    const eu = new THREE.Euler().setFromQuaternion(q, "ZYX");
+    p.rotation = [eu.x, eu.y, eu.z].map(v => +THREE.MathUtils.radToDeg(v).toFixed(1));
+  } else if(d.tool === "scale"){
+    p.scale = d.startScaleB.map(v => +(v * d.factor).toFixed(3));
+  }
+  (async () => { try { const j = await api("transform", p); afterMutation(j); }
+    catch(err){ loadState(); loadGLB(); } })();
+}
+renderer.domElement.addEventListener("pointerup", () => { endToolDrag(true); });
+renderer.domElement.addEventListener("pointercancel", () => { endToolDrag(false); });
+
 function resize(){
   const w=container.clientWidth||2, h=container.clientHeight||2;
   renderer.setSize(w,h); camera3.aspect=w/h; camera3.updateProjectionMatrix();
@@ -789,9 +958,197 @@ function maybePanTest(){
 }
 maybePanTest();
 
+
+/* tool-drag self-test (?selftest=tools): builds a test cube in the CURRENT
+   (sandbox) scene, then for move/rotate/scale drags it with synthetic touch
+   pointer events and asserts, with numbers: the object transform changed in
+   the expected direction, the camera did NOT orbit (view offset angle), and
+   the change survived the round-trip to Blender (backend state changed AND
+   the reloaded GLB node matches the live dragged transform). For cursor:
+   tap places the cursor + moves the orbit target. For select: the same
+   drag MUST orbit. Results land in #tooltest-result. */
+let toolTestDone = false;
+async function maybeToolTest(){
+  if(toolTestDone) return;
+  if(new URLSearchParams(location.search).get("selftest") !== "tools") return;
+  toolTestDone = true; selfTestDone = true;
+  const out = document.createElement("div"); out.id = "tooltest-result";
+  out.style.cssText = "position:absolute;left:8px;top:40px;z-index:99;background:#000;color:#0f0;padding:6px;font:11px monospace;white-space:pre-wrap;max-width:94vw";
+  document.body.append(out);
+  const lines = []; const say = s => { lines.push(s); out.textContent = lines.join("\n"); };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function waitFor(fn, timeout = 60000, step = 400){
+    const t0 = Date.now();
+    while(Date.now() - t0 < timeout){
+      try { const v = fn(); if(v) return v; } catch(e){}
+      await sleep(step);
+    }
+    return null;
+  }
+  async function settle(){
+    let last = null, n = 0; const t0 = Date.now();
+    while(Date.now() - t0 < 25000){
+      const p = camera3.position.toArray().concat(controls.target.toArray());
+      if(last && p.every((v, i) => Math.abs(v - last[i]) < 1e-4)){ if(++n >= 3) return; }
+      else n = 0;
+      last = p; await sleep(250);
+    }
+  }
+  const offAngle = (cam0, tgt0) =>
+    cam0.clone().sub(tgt0).angleTo(camera3.position.clone().sub(controls.target));
+  try{
+    say("TOOLTEST START");
+    if(!await waitFor(() => model && fitDone, 90000)){ say("TOOLTEST FAIL no-model"); say("TOOLTEST DONE"); return; }
+    await settle();
+    const el = renderer.domElement;
+    el.setPointerCapture = () => {}; el.releasePointerCapture = () => {};
+    const j = await api("add_primitive", {kind: "cube"});
+    const name = j.created;
+    if(!name){ say("TOOLTEST FAIL no-cube"); say("TOOLTEST DONE"); return; }
+    await afterMutation(await api("transform",
+      {name, location: [0, 0, 14], rotation: [0, 0, 0], scale: [2, 2, 2]}));
+    selected = name; await selectRemote(name);
+    if(!await waitFor(() => nodeByName[name], 30000)){ say("TOOLTEST FAIL no-node"); say("TOOLTEST DONE"); return; }
+    fitView(); await settle();
+    say("cube " + name + " tool-convention activeTool=" + window.__activeTool +
+        " body[data-active-tool]=" + document.body.dataset.activeTool);
+    function findPoint(node){
+      const r = el.getBoundingClientRect();
+      for(let fx = 0.12; fx <= 0.88; fx += 0.04)
+        for(let fy = 0.12; fy <= 0.88; fy += 0.04){
+          const px = r.left + r.width * fx, py = r.top + r.height * fy;
+          const hit = pickPoint({clientX: px, clientY: py});
+          if(hit){ let o = hit.object; while(o){ if(o === node) return [px, py]; o = o.parent; } }
+        }
+      return null;
+    }
+    function pev(type, x, y){ el.dispatchEvent(new PointerEvent(type,
+      {clientX: x, clientY: y, bubbles: true, pointerId: 77,
+       pointerType: "touch", isPrimary: true, button: 0})); }
+    async function dragOn(node, dx, dy, steps = 10){
+      const pt = findPoint(node); if(!pt) return false;
+      pev("pointerdown", pt[0], pt[1]);
+      for(let i = 1; i <= steps; i++)
+        pev("pointermove", pt[0] + dx * i / steps, pt[1] + dy * i / steps);
+      pev("pointerup", pt[0] + dx, pt[1] + dy);
+      return true;
+    }
+    /* ---- move: +90px right ------------------------------------------- */
+    setActiveTool("move"); await settle();
+    {
+      const node = nodeByName[name];
+      const cam0 = camera3.position.clone(), tgt0 = controls.target.clone();
+      const wp0 = node.getWorldPosition(new THREE.Vector3());
+      const right = new THREE.Vector3().setFromMatrixColumn(camera3.matrixWorld, 0);
+      const loc0 = [...stateOf(name).location];
+      if(!await dragOn(node, 90, 0)) say("move FAIL no-hit-point");
+      else {
+        await sleep(500);
+        const wp1 = nodeByName[name].getWorldPosition(new THREE.Vector3());
+        const dw = wp1.clone().sub(wp0);
+        const oa = offAngle(cam0, tgt0);
+        const okState = await waitFor(() => {
+          const l = stateOf(name).location;
+          return Math.abs(l[0] - loc0[0]) + Math.abs(l[1] - loc0[1]) + Math.abs(l[2] - loc0[2]) > 0.05;
+        }, 45000);
+        await sleep(1000);
+        const wp2 = nodeByName[name].getWorldPosition(new THREE.Vector3());
+        const keepErr = wp2.distanceTo(wp1);
+        say("move dw=" + dw.toArray().map(v => v.toFixed(2)).join(",") +
+          " dotRight=" + dw.dot(right).toFixed(3) + " offAngle=" + oa.toFixed(4) +
+          " stateChanged=" + !!okState + " keepErr=" + keepErr.toFixed(3) +
+          ((dw.dot(right) > 0.03 && dw.length() > 0.03 && oa < 0.02 && okState && keepErr < 0.2) ? " PASS" : " FAIL"));
+      }
+    }
+    /* ---- rotate: +120px right (theta = 1.2 rad) ----------------------- */
+    setActiveTool("rotate"); await settle();
+    {
+      const node = nodeByName[name];
+      const cam0 = camera3.position.clone(), tgt0 = controls.target.clone();
+      const wq0 = node.getWorldQuaternion(new THREE.Quaternion());
+      const rot0 = [...stateOf(name).rotation];
+      if(!await dragOn(node, 120, 0)) say("rotate FAIL no-hit-point");
+      else {
+        await sleep(500);
+        const wqLive = nodeByName[name].getWorldQuaternion(new THREE.Quaternion());
+        const angLive = wq0.angleTo(wqLive);
+        const oa = offAngle(cam0, tgt0);
+        const okState = await waitFor(() => {
+          const r = stateOf(name).rotation;
+          return Math.max(Math.abs(r[0] - rot0[0]), Math.abs(r[1] - rot0[1]),
+                          Math.abs(r[2] - rot0[2])) > 2;
+        }, 45000);
+        await sleep(1000);
+        const wq2 = nodeByName[name].getWorldQuaternion(new THREE.Quaternion());
+        const keepAng = wqLive.angleTo(wq2);
+        say("rotate angLive=" + angLive.toFixed(3) + " offAngle=" + oa.toFixed(4) +
+          " stateChanged=" + !!okState + " keepAng=" + keepAng.toFixed(4) +
+          ((angLive > 0.7 && angLive < 1.7 && oa < 0.02 && okState && keepAng < 0.06) ? " PASS" : " FAIL"));
+      }
+    }
+    /* ---- scale: drag right/up (factor ~1.9) ---------------------------- */
+    setActiveTool("scale"); await settle();
+    {
+      const node = nodeByName[name];
+      const cam0 = camera3.position.clone(), tgt0 = controls.target.clone();
+      const ws0 = node.getWorldScale(new THREE.Vector3());
+      const sc0 = [...stateOf(name).scale];
+      if(!await dragOn(node, 90, -40)) say("scale FAIL no-hit-point");
+      else {
+        await sleep(500);
+        const wsLive = nodeByName[name].getWorldScale(new THREE.Vector3());
+        const ratio = wsLive.x / ws0.x;
+        const oa = offAngle(cam0, tgt0);
+        const okState = await waitFor(() => stateOf(name).scale[0] / sc0[0] > 1.25, 45000);
+        await sleep(1000);
+        const ws2 = nodeByName[name].getWorldScale(new THREE.Vector3());
+        const keepRatio = ws2.x / wsLive.x;
+        say("scale ratio=" + ratio.toFixed(3) + " offAngle=" + oa.toFixed(4) +
+          " stateChanged=" + !!okState + " keepRatio=" + keepRatio.toFixed(3) +
+          ((ratio > 1.3 && ratio < 2.6 && oa < 0.02 && okState &&
+            Math.abs(keepRatio - 1) < 0.08) ? " PASS" : " FAIL"));
+      }
+    }
+    /* ---- cursor: tap on the cube places cursor + orbit target ---------- */
+    setActiveTool("cursor"); await settle();
+    {
+      const node = nodeByName[name];
+      const pt = findPoint(node);
+      const tgt0 = controls.target.clone();
+      if(!pt) say("cursor FAIL no-hit-point");
+      else {
+        pev("pointerdown", pt[0], pt[1]); pev("pointerup", pt[0], pt[1]);
+        await sleep(400);
+        const moved = controls.target.distanceTo(tgt0);
+        say("cursor visible=" + cursorMark.visible + " targetMoved=" + moved.toFixed(3) +
+          ((cursorMark.visible && moved > 0.05) ? " PASS" : " FAIL"));
+      }
+    }
+    /* ---- select: the same drag MUST orbit ------------------------------- */
+    setActiveTool("select"); await settle();
+    {
+      const node = nodeByName[name];
+      const cam0 = camera3.position.clone(), tgt0 = controls.target.clone();
+      if(!await dragOn(node, 110, 0)) say("select FAIL no-hit-point");
+      else {
+        await sleep(1200);
+        const oa = offAngle(cam0, tgt0);
+        say("select orbit offAngle=" + oa.toFixed(4) + (oa > 0.05 ? " PASS" : " FAIL"));
+      }
+    }
+  } catch(err){ say("TOOLTEST ERROR " + err.message); }
+  say("TOOLTEST DONE");
+}
+
+maybeToolTest();
+
 /* test hooks (usati solo dalle verifiche headless) */
 window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
-  get meshCount(){return window.__bwuiMeshCount||0;}};
+  get meshCount(){return window.__bwuiMeshCount||0;},
+  get activeTool(){return activeTool;}, setActiveTool,
+  get selectedName(){return selected;},
+  get toolDrag(){return toolDrag;},
+  get cursorPos(){return cursorMark.visible?cursorMark.position.toArray():null;}};
 
 /* ------------------------------------------------------ Foto -> Modello --
    La foto entra in una coda sul server (data/photo_jobs). La lavorazione

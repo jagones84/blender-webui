@@ -136,6 +136,24 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(pat, gi)
 
 
+    def test_v7_tool_drag_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # active-tool convention: single source of truth + mirrors + event
+        for needle in ('window.__activeTool', 'window.__setActiveTool',
+                       'document.body.dataset.activeTool', 'bwui:toolchange',
+                       'd.dataset.tool=n', 'd.onclick=()=>setActiveTool(n)'):
+            self.assertIn(needle, html)
+        # tool-driven drag: transform tools gate on the selected object,
+        # disable OrbitControls while dragging, persist via transform op
+        for needle in ('TRANSFORM_TOOLS', 'hitSelected', 'toolDrag',
+                       'controls.enabled = false', 'api("transform", p)',
+                       'cursorMark', 'selftest") !== "tools"'):
+            self.assertIn(needle, html)
+        # the two-finger contract of OrbitControls must not regress
+        self.assertIn('controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN}', html)
+
+
 @unittest.skipUnless(backend_up(), "no live backend on %s" % BASE)
 class ApiSmokeTest(unittest.TestCase):
     def test_index_served(self):
