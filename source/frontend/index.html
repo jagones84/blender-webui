@@ -997,7 +997,9 @@ document.querySelectorAll(".snap").forEach(b=>b.onclick=async()=>{
 $("undo").onclick=async()=>{ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} };
 $("redo").onclick=async()=>{ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} };
 $("openscene").onclick=async()=>{
-  try{ const j=await api("open_scene",{scene:$("sceneselect").value});
+  const sc=$("sceneselect").value;
+  if(!sc){ setStatus("Nessuna scena selezionata","err"); return; }
+  try{ const j=await api("open_scene",{scene:sc});
     selected=j.state.active; afterMutation(j,true); loadScenes(); }catch(e){} };
 $("uploadbtn").onclick=()=>$("upload").click();
 $("upload").onchange=async()=>{
