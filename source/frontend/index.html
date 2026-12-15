@@ -591,6 +591,9 @@ function maybeSelfTest(){
       const dBefore=before.distanceTo(hitPoint);
       const t0=Date.now();
       const poll=setInterval(()=>{
+        /* drive the same lerp step the render loop performs each frame:
+           headless virtual time can starve requestAnimationFrame */
+        if(desiredTarget){ controls.target.lerp(desiredTarget,0.2); controls.update(); }
         const dAfter=controls.target.distanceTo(hitPoint);
         if(dAfter<dBefore*0.5 || Date.now()-t0>9000){
           clearInterval(poll);
