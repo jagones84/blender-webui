@@ -79,6 +79,24 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("/api/photo_jobs", srv)
         self.assertIn("PHOTO_JOBS", srv)
 
+    def test_v5_stale_client_selfheal_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # build marker injected by the server + visible tag in the page
+        self.assertIn("__BUILD_ID__", html)
+        self.assertIn('id="buildtag"', html)
+        # page revalidates its build when it becomes visible/focused and
+        # drops any legacy service worker / Cache Storage on this origin
+        self.assertIn("checkBuild", html)
+        self.assertIn("/api/build", html)
+        self.assertIn("getRegistrations", html)
+        with open(os.path.join(ROOT, "source/backend/server.py")) as f:
+            srv = f.read()
+        self.assertIn("def build_id", srv)
+        self.assertIn('"/api/build"', srv)
+        self.assertIn("serve_index", srv)
+        self.assertIn('"Cache-Control", "no-store"', srv)
+
     def test_gitignore_covers_runtime(self):
         with open(os.path.join(ROOT, ".gitignore")) as f:
             gi = f.read()
