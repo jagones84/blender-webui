@@ -484,6 +484,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not name.endswith(".blend"):
                         name += ".blend"
                     r = run_blender("save_copy", {"path": os.path.join(USER_SCENES, name)})
+                elif op == "save":
+                    # Explicit save of the working scene (not a mutation:
+                    # no history snapshot is pushed).
+                    r = run_blender("save", {})
                 elif op in ("render", "snapshot"):
                     r = run_blender(op, params, timeout=900)
                 elif op in PASSTHROUGH_OPS:
