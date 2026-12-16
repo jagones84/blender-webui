@@ -481,6 +481,7 @@ const IC={
   image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/>',
   box:'<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
   play:'<path d="M6 4l14 8-14 8z"/>',
+  pause:'<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   prev:'<path d="M19 20L9 12l10-8z"/><path d="M5 19V5"/>',
   next:'<path d="M5 4l10 8-10 8z"/><path d="M19 5v14"/>',
   undo:'<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -552,7 +553,7 @@ $("gesturebtn").onclick=()=>$("gesturehelp").classList.toggle("gone");
 $("gestureclose").onclick=()=>$("gesturehelp").classList.add("gone");
 setIcon($("fitbtn"),"fit"); setIcon($("resetbtn"),"reset"); setIcon($("isolatebtn"),"isolate");
 setIcon($("showallbtn"),"eye"); setIcon($("showrender"),"image"); setIcon($("show3d"),"box");
-setIcon($("renderbtn"),"play"); setIcon($("openscene"),"open"); setIcon($("uploadbtn"),"upload");
+setIcon($("renderbtn"),"camera"); setIcon($("openscene"),"open"); setIcon($("uploadbtn"),"upload");
 $("savebtn").innerHTML=icon("save")+"<span>Salva</span>";
 setIcon($("paneltoggle"),"panel"); setIcon($("drawertoggle"),"x");
 document.querySelectorAll(".timeline [data-ic]").forEach(s=>{ s.innerHTML=icon(s.dataset.ic); });
@@ -689,7 +690,8 @@ function applyBg(){
 $("bgmode").onchange=applyBg; $("bgcolor").oninput=applyBg; applyBg();
 $("groundchk").onchange=()=>{ groundGroup.visible=$("groundchk").checked; };
 $("rotchk").onchange=()=>{ controls.autoRotate=$("rotchk").checked;
-  $("tlplay").classList.toggle("on",controls.autoRotate); };
+  if(!animAction){ $("tlplay").classList.toggle("on",controls.autoRotate);
+    setIcon($("tlplay"),controls.autoRotate?"pause":"play"); } };
 
 /* model centre from the real bounding box of the loaded GLB */
 function modelCenter(){
@@ -772,7 +774,7 @@ async function loadGLB(fit=false){
     } else emptyGlbRecovered=false;
     if(model){ scene3.remove(model); }
     if(animAction){ animAction.stop(); animAction=null; }
-    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on");
+    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on"); setIcon($("tlplay"),"play"); $("tlplay").title="Play: auto-rotazione vista (la scena non ha animazioni)";
     model=gltf.scene; nodeByName={};
 
     model.traverse(n=>{
@@ -784,6 +786,7 @@ async function loadGLB(fit=false){
       animMixer=new THREE.AnimationMixer(model);
       animAction=animMixer.clipAction(gltf.animations[0]);
       animAction.setLoop(THREE.LoopRepeat);
+      $("tlplay").title="Play/Pausa: animazione della scena";
     }
     syncVisibility();
     refreshGhost();
@@ -1195,12 +1198,14 @@ $("tlplay").onclick=()=>{
     if(animPlaying){ animAction.paused=false; animAction.play(); }
     else animAction.paused=true;
     $("tlplay").classList.toggle("on",animPlaying);
+    setIcon($("tlplay"),animPlaying?"pause":"play");
     setStatus("Animazione "+(animPlaying?"in riproduzione":"in pausa"),"ok");
     return;
   }
   controls.autoRotate=!controls.autoRotate;
   $("rotchk").checked=controls.autoRotate;
   $("tlplay").classList.toggle("on",controls.autoRotate);
+  setIcon($("tlplay"),controls.autoRotate?"pause":"play");
   setStatus("Auto-rotazione "+(controls.autoRotate?"attiva":"spenta"),"ok");
 };
 
