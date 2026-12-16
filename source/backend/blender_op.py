@@ -573,6 +573,15 @@ def main():
             bpy.ops.wm.save_as_mainfile(filepath=p["path"])
             result["saved"] = p["path"]
             bpy.ops.wm.open_mainfile(filepath=current_blend)
+        elif op == "save":
+            # Explicit Save (header "Salva" button / File menu): persist the
+            # working scene to data/current.blend and confirm with a
+            # timestamp. Ops already auto-save on change; this gives the
+            # user a visible, deliberate save point.
+            import datetime
+            bpy.ops.wm.save_mainfile(filepath=current_blend)
+            result["saved"] = current_blend
+            result["saved_at"] = datetime.datetime.now().strftime("%H:%M:%S")
         else:
             raise ValueError("unknown op: %s" % op)
 
