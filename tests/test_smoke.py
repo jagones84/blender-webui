@@ -195,6 +195,33 @@ class LayoutTest(unittest.TestCase):
         for gone in ('TRANSFORM_TOOLS', 'endToolDrag', 'toolDrag', 'hitSelected'):
             self.assertNotIn(gone, html)
 
+    def test_v9_real_tools_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # annotate is a REAL tool: drag draws a THREE.Line stroke kept in a
+        # scene-level group, with a clear button; session-only persistence
+        # is declared in the toolchange hint, not hidden
+        for needle in ('__bwui_annotations', 'new THREE.Line', 'annoStartPoint',
+                       'id="clearanno"', 'solo sessione'):
+            self.assertIn(needle, html)
+        # measure is a REAL tool: two model taps -> markers, line, distance
+        # shown in the measure bar
+        for needle in ('__bwui_measure', 'measureDist', 'id="measurebar"',
+                       'Distanza: '):
+            self.assertIn(needle, html)
+        # timeline buttons are real buttons with real wiring: prev/next
+        # cycle camera views, play toggles auto-rotate in sync with the
+        # Properties checkbox; the fake decorative timeline is GONE
+        for needle in ('id="tlprev"', 'id="tlplay"', 'id="tlnext"',
+                       'applyView', 'BWUI_VIEWS', '$("tlplay").onclick'):
+            self.assertIn(needle, html)
+        for gone in ('Timeline decorativa', '<span>Frame</span>',
+                     'non implementato nella Web UI — il drag resta orbita'):
+            self.assertNotIn(gone, html)
+        # gizmo scale persistence is clamped to sane finite values
+        # (plane-handle drags can otherwise persist scale like -1.35e10)
+        self.assertIn('clampScale', html)
+
 
 @unittest.skipUnless(backend_up(), "no live backend on %s" % BASE)
 class ApiSmokeTest(unittest.TestCase):
