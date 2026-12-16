@@ -56,7 +56,8 @@ Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
 - Eevee su questa build 5.3: il nome motore è `BLENDER_EEVEE` (l'enum
   `_NEXT` di 4.2–4.5 non esiste più); render headless verificato.
 - Isola: luci e camera non vengono mai nascosti (servono al render).
-- Ricerca, Ghost e Sezione sono strumenti di anteprima del viewport three.js:
+- Ricerca, Ghost e Sezione sono strumenti di anteprima del viewport three.js
+  (controlli Sezione nel pannello aperto dal pulsante nel rail sinistro):
   non modificano il .blend e non compaiono nel render (per un taglio o una
   trasparenza permanenti servono le op di scena/materiale esistenti).
 - Le tab workspace e i menu testuali ricreano l'aspetto dell'editor ma

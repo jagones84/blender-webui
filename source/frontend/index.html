@@ -2,7 +2,7 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#2e2e2e">
 <title>Blender — Web UI</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
@@ -35,7 +35,12 @@ if("serviceWorker" in navigator){
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%}
   body{background:var(--bg);color:var(--txt);font:13px/1.45 "Segoe UI",system-ui,sans-serif;
-       height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+       height:100dvh;display:flex;flex-direction:column;overflow:hidden;
+       touch-action:none;overscroll-behavior:none}
+  /* Anti-zoom pagina (2026-12-16): touch-action:none sul body blocca pinch e
+     doppio-tap zoom dell'INTERFACCIA; solo le aree di scroll riabilitano il
+     pan verticale. Lo zoom 3D resta quello di OrbitControls sul canvas. */
+  #outliner,#props,.menudrop{touch-action:pan-y}
   /* ---------------------------------------------------------- top bar -- */
   header{background:var(--head);border-bottom:1px solid var(--line);padding:0 8px;z-index:30;flex:0 0 auto}
   .menubar{display:flex;align-items:center;gap:2px;min-height:34px}
@@ -119,6 +124,20 @@ if("serviceWorker" in navigator){
   #hiddenbar.on{display:flex}
   .timeline .tbtn{background:none;border:none;padding:2px;color:var(--txt);cursor:pointer;display:inline-flex;border-radius:999px}
   .timeline .tbtn.on{background:var(--acc);color:#fff}
+  .timeline .tbtn .lbl{font-size:12px;font-weight:600}
+  /* Play evidente (2026-12-16): pulsante pieno con etichetta, non un glifo */
+  #tlplay{background:var(--acc);color:#fff;padding:3px 12px;gap:5px;min-height:26px}
+  #tlplay.on{background:#2e7d32}
+  /* Pannello Sezione: casa UNICA dei controlli slice, a SINISTRA (aperto dal
+     rail); rimosso dalle Properties il 2026-12-16 su richiesta di John. */
+  #sectionpanel{display:none;position:absolute;left:12px;top:50%;transform:translateY(-50%);z-index:26;
+    width:min(262px,74vw);background:var(--glass);backdrop-filter:blur(6px);
+    border:1px solid var(--line);border-radius:10px;padding:8px 10px;touch-action:pan-y}
+  #sectionpanel.on{display:block}
+  #sectionpanel .sphead{display:flex;align-items:center;justify-content:space-between;
+    font-weight:600;margin-bottom:6px;color:var(--txt)}
+  #sectionpanel .spx{width:24px;height:24px;flex:0 0 auto}
+  #sectionpanel .spx svg{width:13px;height:13px}
   #measurebar{display:none;position:absolute;left:10px;bottom:84px;z-index:26;background:#123c4a;color:#dff3fa;border:1px solid #2b6b82;border-radius:8px;padding:6px 10px;font-size:12px;align-items:center;gap:8px}
   #measurebar.on{display:flex}
   #measurebar button{background:#2b6b82;color:#fff;border:none;border-radius:6px;padding:3px 8px;cursor:pointer}
@@ -187,6 +206,7 @@ if("serviceWorker" in navigator){
     #drawertoggle{display:inline-flex;margin-left:auto}
     .timeline .note{display:none}
     #statuspill{bottom:44px;max-width:70vw}
+    #sectionpanel{left:60px}
     #buildtag{bottom:72px}
     #hiddenbar{bottom:82px}
   }
@@ -247,8 +267,18 @@ if("serviceWorker" in navigator){
     <div id="statuspill">Connessione…</div>
     <div id="buildtag">build __BUILD_ID__</div>
     <div id="hiddenbar"><span id="hiddenbartext"></span><button id="hiddenbarbtn" type="button">Mostra tutto</button></div>
+    <div id="sectionpanel">
+      <div class="sphead"><span>Sezione (slice)</span><button class="iconbtn spx" id="sectionclose" type="button" title="Chiudi pannello sezione"></button></div>
+      <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione attivo</label></div>
+      <div class="row"><span class="lbl">Asse</span>
+        <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select>
+        <button id="clipcenter" type="button">Centra piano</button></div>
+      <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
+      <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-60" max="60" step="1" value="0"><span id="cliprotv">0°</span></div>
+      <div class="row" style="color:var(--dim)"><span>Trascina il piano arancione nel viewport per spostarlo lungo la sua normale. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
+    </div>
     <div class="timeline">
-      <button class="tbtn" id="tlprev" type="button" data-ic="prev" title="Vista precedente"></button><button class="tbtn" id="tlplay" type="button" data-ic="play" title="Play/Pausa: animazione della scena, altrimenti auto-rotazione"></button><button class="tbtn" id="tlnext" type="button" data-ic="next" title="Vista successiva"></button>
+      <button class="tbtn" id="tlprev" type="button" data-ic="prev" title="Vista precedente"></button><button class="tbtn" id="tlplay" type="button" title="Play/Pausa: animazione della scena, altrimenti auto-rotazione"></button><button class="tbtn" id="tlnext" type="button" data-ic="next" title="Vista successiva"></button>
       <span class="note" id="tllabel">Vista: Prospettiva</span>
       <span class="note"><span id="renderinfo"></span></span>
     </div>
@@ -288,13 +318,7 @@ if("serviceWorker" in navigator){
       <h4>Ispezione</h4>
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="ghostchk"> Trasparenza (ghost) sul selezionato</label></div>
       <div class="row"><span class="lbl">Opacità</span><input type="range" id="ghostalpha" min="0.05" max="0.9" step="0.05" value="0.25"><span id="ghostalphav">0.25</span></div>
-      <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione (slice)</label></div>
-      <div class="row"><span class="lbl">Asse</span>
-        <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select>
-        <button id="clipcenter" type="button">Centra piano</button></div>
-      <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
-      <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-60" max="60" step="1" value="0"><span id="cliprotv">0°</span></div>
-      <div class="row" style="color:var(--dim)"><span>Sezione: trascina il piano arancione nel viewport per spostarlo lungo la sua normale. Trasparenza e sezione sono solo anteprima viewport: non modificano il file .blend né il render.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Trasparenza: solo anteprima viewport, non modifica il file .blend né il render. I controlli della Sezione (slice) stanno nel pannello a sinistra, pulsante nel rail.</span></div>
 
       <h4>Oggetto — <span id="selname">nessun oggetto</span></h4>
       <div class="row"><input type="text" id="newname" placeholder="nuovo nome"><button id="rename">Rinomina</button></div>
@@ -492,10 +516,15 @@ const IC={
   panel:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
   x:'<path d="M18 6L6 18M6 6l12 12"/>',
   camera:'<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
-  help:'<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
+  help:'<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  section:'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>'
 };
 function icon(name){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+IC[name]+"</svg>"; }
 function setIcon(el,name){ if(el) el.innerHTML=icon(name); }
+/* Play timeline: icona + ETICHETTA testo sempre visibili (fix 2026-12-16:
+   il solo glifo da 18px su telefono era introvabile — "il tasto Play non
+   c'e' piu'"). Ogni cambio di icona/etichetta del Play passa da qui. */
+function setPlayUI(ic,lbl){ const b=$("tlplay"); if(b) b.innerHTML=icon(ic)+'<span class="lbl">'+lbl+"</span>"; }
 
 /* ------------------------------------------------------- active tool --
    UNIFIED CONVENTION (merge of feat/toolbar-buttons + feat/tool-drag; see
@@ -547,8 +576,20 @@ TOOLS.forEach(([n,t])=>{
   pb.onclick=()=>{ $("sidepanel").classList.add("open"); refreshPhotoJobs();
     setTimeout(()=>{ const p=$("photopanel"); if(p) p.scrollIntoView({behavior:"smooth"}); },60); };
   rail.append(pb); }
+/* rail: Sezione (slice) — apre/chiude il pannello sezione a SINISTRA.
+   I controlli slice vivono SOLO li' (rimossi dalle Properties il
+   2026-12-16: John li cercava nella barra sinistra — una casa sola). */
+{ const sb=document.createElement("button"); sb.type="button"; sb.className="tool"; sb.id="sectionbtn";
+  sb.title="Sezione (slice)"; sb.innerHTML=icon("section");
+  sb.setAttribute("aria-pressed","false");
+  sb.onclick=()=>{ const p=$("sectionpanel"); const on=p.classList.toggle("on");
+    sb.classList.toggle("on",on); sb.setAttribute("aria-pressed",on?"true":"false"); };
+  rail.append(sb); }
 setActiveTool("select");
 setIcon($("gesturebtn"),"help"); setIcon($("gestureclose"),"x");
+setIcon($("sectionclose"),"x");
+$("sectionclose").onclick=()=>{ $("sectionpanel").classList.remove("on");
+  const sb=$("sectionbtn"); if(sb){ sb.classList.remove("on"); sb.setAttribute("aria-pressed","false"); } };
 $("gesturebtn").onclick=()=>$("gesturehelp").classList.toggle("gone");
 $("gestureclose").onclick=()=>$("gesturehelp").classList.add("gone");
 setIcon($("fitbtn"),"fit"); setIcon($("resetbtn"),"reset"); setIcon($("isolatebtn"),"isolate");
@@ -557,6 +598,14 @@ setIcon($("renderbtn"),"camera"); setIcon($("openscene"),"open"); setIcon($("upl
 $("savebtn").innerHTML=icon("save")+"<span>Salva</span>";
 setIcon($("paneltoggle"),"panel"); setIcon($("drawertoggle"),"x");
 document.querySelectorAll(".timeline [data-ic]").forEach(s=>{ s.innerHTML=icon(s.dataset.ic); });
+setPlayUI("play","Play");
+/* Anti-zoom pagina (fix 2026-12-16): il pinch deve zoomare SOLO la vista 3D.
+   Meta viewport + touch-action fanno il grosso; questi listener coprono
+   iOS Safari (gesturestart/gesturechange) e il pinch da trackpad desktop
+   (wheel con ctrlKey) sulle aree di interfaccia. */
+document.addEventListener("gesturestart",e=>e.preventDefault());
+document.addEventListener("gesturechange",e=>e.preventDefault());
+document.addEventListener("wheel",e=>{ if(e.ctrlKey) e.preventDefault(); },{passive:false});
 function setUndoRedo(){
   $("undo").innerHTML=icon("undo")+'<span class="cnt">'+lastHistory.undo+"</span>";
   $("redo").innerHTML=icon("redo")+'<span class="cnt">'+lastHistory.redo+"</span>";
@@ -691,7 +740,7 @@ $("bgmode").onchange=applyBg; $("bgcolor").oninput=applyBg; applyBg();
 $("groundchk").onchange=()=>{ groundGroup.visible=$("groundchk").checked; };
 $("rotchk").onchange=()=>{ controls.autoRotate=$("rotchk").checked;
   if(!animAction){ $("tlplay").classList.toggle("on",controls.autoRotate);
-    setIcon($("tlplay"),controls.autoRotate?"pause":"play"); } };
+    setPlayUI(controls.autoRotate?"pause":"play",controls.autoRotate?"Pausa":"Play"); } };
 
 /* model centre from the real bounding box of the loaded GLB */
 function modelCenter(){
@@ -774,7 +823,7 @@ async function loadGLB(fit=false){
     } else emptyGlbRecovered=false;
     if(model){ scene3.remove(model); }
     if(animAction){ animAction.stop(); animAction=null; }
-    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on"); setIcon($("tlplay"),"play"); $("tlplay").title="Play: auto-rotazione vista (la scena non ha animazioni)";
+    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on"); setPlayUI("play","Play"); $("tlplay").title="Play: auto-rotazione vista (la scena non ha animazioni)";
     model=gltf.scene; nodeByName={};
 
     model.traverse(n=>{
@@ -1029,7 +1078,7 @@ renderer.domElement.addEventListener("pointerdown", e => {
    - SEZIONE: renderer.localClippingEnabled + material.clippingPlanes con
      UN THREE.Plane condiviso da tutti i materiali del modello; il piano
      arancione (helper) si trascina lungo la sua normale, asse e
-     inclinazione dal pannello Ispezione. Sezione spenta ->
+     inclinazione dal pannello Sezione (rail a sinistra). Sezione spenta ->
      clippingPlanes=null e modello di nuovo intero. */
 let outFilter="";
 $("searchobj").oninput=()=>{
@@ -1198,14 +1247,14 @@ $("tlplay").onclick=()=>{
     if(animPlaying){ animAction.paused=false; animAction.play(); }
     else animAction.paused=true;
     $("tlplay").classList.toggle("on",animPlaying);
-    setIcon($("tlplay"),animPlaying?"pause":"play");
+    setPlayUI(animPlaying?"pause":"play",animPlaying?"Pausa":"Play");
     setStatus("Animazione "+(animPlaying?"in riproduzione":"in pausa"),"ok");
     return;
   }
   controls.autoRotate=!controls.autoRotate;
   $("rotchk").checked=controls.autoRotate;
   $("tlplay").classList.toggle("on",controls.autoRotate);
-  setIcon($("tlplay"),controls.autoRotate?"pause":"play");
+  setPlayUI(controls.autoRotate?"pause":"play",controls.autoRotate?"Pausa":"Play");
   setStatus("Auto-rotazione "+(controls.autoRotate?"attiva":"spenta"),"ok");
 };
 
