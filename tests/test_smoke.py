@@ -164,14 +164,36 @@ class LayoutTest(unittest.TestCase):
                        'd.addEventListener("click",()=>setActiveTool(n))',
                        'document.createElement("button")'):
             self.assertIn(needle, html)
-        # tool-driven drag: transform tools gate on the selected object,
-        # disable OrbitControls while dragging, persist via transform op
-        for needle in ('TRANSFORM_TOOLS', 'hitSelected', 'toolDrag',
-                       'controls.enabled = false', 'api("transform", p)',
-                       'cursorMark', 'selftest") !== "tools"'):
+        # cursor tool stays bespoke (marker + orbit target), gizmo detached
+        for needle in ('cursorMark', 'selftest") !== "tools"'):
             self.assertIn(needle, html)
         # the two-finger contract of OrbitControls must not regress
         self.assertIn('controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN}', html)
+
+    def test_v8_transform_controls_contract(self):
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        # OFFICIAL three.js gizmo, same version as the importmap (0.160.0):
+        # imported from three/addons, constructed on the viewport canvas,
+        # added to the scene
+        for needle in ('import { TransformControls } from "three/addons/controls/TransformControls.js"',
+                       'new TransformControls(camera3,renderer.domElement)',
+                       'scene3.add(tc)'):
+            self.assertIn(needle, html)
+        # documented OrbitControls contract: dragging-changed toggles
+        # OrbitControls; objectChange marks dirty; mouseUp persists via
+        # the existing "transform" API op
+        for needle in ('"dragging-changed"', 'controls.enabled=!e.value',
+                       '"objectChange"', '"mouseUp"', 'persistGizmo',
+                       'api("transform",p)', 'gizmoToBlender'):
+            self.assertIn(needle, html)
+        # active tool -> gizmo mode mapping + attach/detach sync
+        for needle in ('move:"translate"', 'rotate:"rotate"', 'scale:"scale"',
+                       'tc.attach(node)', 'tc.detach()', 'syncGizmo'):
+            self.assertIn(needle, html)
+        # the bespoke Worker-2 drag engine is GONE, not patched over
+        for gone in ('TRANSFORM_TOOLS', 'endToolDrag', 'toolDrag', 'hitSelected'):
+            self.assertNotIn(gone, html)
 
 
 @unittest.skipUnless(backend_up(), "no live backend on %s" % BASE)

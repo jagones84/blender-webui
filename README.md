@@ -151,3 +151,21 @@ Lo strumento armato vive in UN solo posto:
 
 Test: `python3 tests/test_toolbar_touch.py --base http://127.0.0.1:8091`
 (tap touch reali via CDP su ogni pulsante, asserisce stato + variabile).
+
+## Gizmo di trasformazione (TransformControls)
+
+Il drag di trasformazione usa il gizmo **ufficiale three.js**
+(`three/addons/controls/TransformControls.js`, three 0.160.0, stessa
+versione dell'importmap) — NON codice bespoke: il drag artigianale
+Muovi/Ruota/Scala è stato rimosso il 2026-12-16 perché sul telefono vero
+produceva trasformazioni senza senso.
+
+- Lo strumento attivo (`window.__activeTool`) sceglie la modalità:
+  move/transform → `translate`, rotate → `rotate`, scale → `scale`;
+  select/cursor → gizmo scollegato. Annotate/measure: non implementati
+  (dichiarato in UI, il drag resta orbita).
+- Contratto con OrbitControls: `dragging-changed` →
+  `controls.enabled = !value`; il drag fuori dal gizmo resta orbita.
+- A fine drag (`mouseUp` + `objectChange`) la trasformazione viene
+  convertita da glTF a Blender e persistita con la op API `transform`;
+  il GLB si ricarica e il gizmo si riaggancia senza perdere la selezione.
