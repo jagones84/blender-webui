@@ -25,6 +25,9 @@ Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
 | Modifiers: Solidify (thickness/offset) add/apply/remove | ✅ fatto |
 | Materials ▸ Principled: Base Color, Metallic, Roughness, Emission (+strength), Alpha | ✅ fatto |
 | Object ▸ Visibility: hide viewport/render per oggetto (occhio Outliner) | ✅ fatto |
+| Outliner ▸ Ricerca per nome: filtro live sulle righe, click = seleziona (come KISTERS "Search by Name") | ✅ fatto (solo viewport) |
+| View ▸ Trasparenza/Ghost sul selezionato: opacità regolabile, materiale clonato nel viewport (come KISTERS "Ghost") | ✅ fatto (solo viewport, non tocca il .blend) |
+| View ▸ Piano di sezione (slice): piano three.js (clippingPlanes), asse X/Y/Z, posizione, inclinazione, drag sul piano nel viewport | ✅ fatto (solo viewport, non tocca il .blend) |
 | View Layer ▸ Isolate (equivalente web di Local View) | ✅ fatto (scena-intero, v. limiti) |
 | Scene ▸ World color, Film Transparent | ✅ fatto |
 | Render ▸ Motore Cycles (GPU OptiX) / Eevee | ✅ fatto |
@@ -53,6 +56,9 @@ Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
 - Eevee su questa build 5.3: il nome motore è `BLENDER_EEVEE` (l'enum
   `_NEXT` di 4.2–4.5 non esiste più); render headless verificato.
 - Isola: luci e camera non vengono mai nascosti (servono al render).
+- Ricerca, Ghost e Sezione sono strumenti di anteprima del viewport three.js:
+  non modificano il .blend e non compaiono nel render (per un taglio o una
+  trasparenza permanenti servono le op di scena/materiale esistenti).
 - Le tab workspace e i menu testuali ricreano l'aspetto dell'editor ma
   non cambiano modalità: le funzioni sono quelle della matrice.
 - Scene senza camera/luci: per il render ne vengono aggiunte di servizio
