@@ -35,7 +35,8 @@ Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
 | Edit Mode (vertici/edge/face interattivo) | ❌ non possibile: richiede interazione continua col viewport EEVEE e la selection mode di Blender; via job headless una-per-azione non è riproducibile in modo sensato |
 | Sculpt Mode | ❌ non possibile via headless (pennello interattivo in tempo reale) |
 | Geometry Nodes / Shader Editor / Compositor interattivi | ❌ editor a nodi interattivi: non riprodotti; i materiali Principled base sono esposti nel pannello |
-| Animation / Graph Editor / keyframe | ❌ la timeline è decorativa (dichiarato in UI): niente playback né keyframe via headless in questa UI |
+| Animation ▸ Playback animazione di scena (clip GLB, es. ventola turbofan) col Play della timeline | ✅ fatto (AnimationMixer three.js; senza clip il Play resta auto-rotazione) |
+| Graph Editor / keyframe editing | ❌ non possibile: niente editing di keyframe via headless in questa UI |
 | Grease Pencil | ❌ strumento di disegno interattivo, fuori scope headless |
 | UV Editing | ❌ editor 2D interattivo non riprodotto |
 | Altri modificatori (Boolean, Decimate, Remesh, ...) | ⚠️ non esposti in v2: tecnicamente aggiungibili con lo stesso meccanismo add/apply/remove, non ancora mappati in UI |

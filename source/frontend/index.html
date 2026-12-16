@@ -244,7 +244,7 @@ if("serviceWorker" in navigator){
     <div id="buildtag">build __BUILD_ID__</div>
     <div id="hiddenbar"><span id="hiddenbartext"></span><button id="hiddenbarbtn" type="button">Mostra tutto</button></div>
     <div class="timeline">
-      <button class="tbtn" id="tlprev" type="button" data-ic="prev" title="Vista precedente"></button><button class="tbtn" id="tlplay" type="button" data-ic="play" title="Auto-rotazione on/off"></button><button class="tbtn" id="tlnext" type="button" data-ic="next" title="Vista successiva"></button>
+      <button class="tbtn" id="tlprev" type="button" data-ic="prev" title="Vista precedente"></button><button class="tbtn" id="tlplay" type="button" data-ic="play" title="Play/Pausa: animazione della scena, altrimenti auto-rotazione"></button><button class="tbtn" id="tlnext" type="button" data-ic="next" title="Vista successiva"></button>
       <span class="note" id="tllabel">Vista: Prospettiva</span>
       <span class="note"><span id="renderinfo"></span></span>
     </div>
@@ -724,6 +724,12 @@ function updateSelBox(){
   syncGizmo();
 }
 let emptyGlbRecovered=false;
+/* GLB scene animation (three.js standard): if the loaded GLB carries an
+   animation clip, the timeline Play button plays/pauses it via an
+   AnimationMixer; without a clip, Play keeps its auto-rotate meaning. */
+let animMixer=null, animAction=null, animPlaying=false;
+const animClock=new THREE.Clock();
+
 async function loadGLB(fit=false){
   const loader=new GLTFLoader();
   try{
@@ -745,13 +751,22 @@ async function loadGLB(fit=false){
       if(model){ setStatus("Viewport: nessun oggetto visibile (GLB vuoto) — usa Mostra tutto","err"); return; }
     } else emptyGlbRecovered=false;
     if(model){ scene3.remove(model); }
+    if(animAction){ animAction.stop(); animAction=null; }
+    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on");
     model=gltf.scene; nodeByName={};
+
     model.traverse(n=>{
       if(n.name) nodeByName[n.name]=n;
       if(n.isMesh){ n.castShadow=true; n.receiveShadow=true; }
     });
     scene3.add(model);
+    if(gltf.animations && gltf.animations.length){
+      animMixer=new THREE.AnimationMixer(model);
+      animAction=animMixer.clipAction(gltf.animations[0]);
+      animAction.setLoop(THREE.LoopRepeat);
+    }
     syncVisibility();
+
     if(fit) fitView(); else updateSelBox();
     maybeSelfTest();
   }catch(e){ setStatus("Viewport: "+e.message,"err"); }
@@ -993,6 +1008,14 @@ function applyView(idx){
 $("tlprev").onclick=()=>applyView(bwuiViewIdx-1);
 $("tlnext").onclick=()=>applyView(bwuiViewIdx+1);
 $("tlplay").onclick=()=>{
+  if(animAction){
+    animPlaying=!animPlaying;
+    if(animPlaying){ animAction.paused=false; animAction.play(); }
+    else animAction.paused=true;
+    $("tlplay").classList.toggle("on",animPlaying);
+    setStatus("Animazione "+(animPlaying?"in riproduzione":"in pausa"),"ok");
+    return;
+  }
   controls.autoRotate=!controls.autoRotate;
   $("rotchk").checked=controls.autoRotate;
   $("tlplay").classList.toggle("on",controls.autoRotate);
@@ -1010,7 +1033,10 @@ new ResizeObserver(resize).observe(container); resize();
     if(controls.target.distanceTo(desiredTarget)<0.0005) desiredTarget=null;
   }
   controls.update();
+  const adt=animClock.getDelta();
+  if(animMixer && animPlaying) animMixer.update(adt);
   if(selBox) selBox.update(); renderer.render(scene3,camera3); })();
+
 
 /* self-test (?selftest=1): simula un pointerdown su un punto noto del
    modello e verifica che controls.target si sposti verso quel punto. */
@@ -1360,7 +1386,12 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get measureA(){return measureA?measureA.toArray():null;},
   get measureB(){return measureB?measureB.toArray():null;},
   get viewLabel(){return $("tllabel").textContent;},
-  get cursorPos(){return cursorMark.visible?cursorMark.position.toArray():null;}};
+  get cursorPos(){return cursorMark.visible?cursorMark.position.toArray():null;},
+  get hasAnim(){return !!animAction;},
+  get animPlaying(){return animPlaying;},
+  get animTime(){return animAction?animAction.time:null;},
+  get rotorQuat(){const n=nodeByName["FanRotor"]; return n?n.quaternion.toArray():null;}};
+
 
 /* ------------------------------------------------------ Foto -> Modello --
    La foto entra in una coda sul server (data/photo_jobs). La lavorazione
@@ -1622,11 +1653,16 @@ document.querySelectorAll(".snap").forEach(b=>b.onclick=async()=>{
 
 $("undo").onclick=async()=>{ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} };
 $("redo").onclick=async()=>{ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} };
-$("openscene").onclick=async()=>{
+async function openSelectedScene(){
   const sc=$("sceneselect").value;
   if(!sc){ setStatus("Nessuna scena selezionata","err"); return; }
   try{ const j=await api("open_scene",{scene:sc});
-    selected=j.state.active; afterMutation(j,true); loadScenes(); }catch(e){} };
+    selected=j.state.active; afterMutation(j,true); loadScenes(); }catch(e){} }
+$("openscene").onclick=openSelectedScene;
+/* Picking a scene from the dropdown opens it right away: the old flow
+   required a second tap on the small folder button, so choosing from the
+   menu looked like a hang where nothing ever loaded (bug 2026-12-16). */
+$("sceneselect").onchange=openSelectedScene;
 $("uploadbtn").onclick=()=>$("upload").click();
 $("upload").onchange=async()=>{
   const f=$("upload").files[0]; if(!f) return;
