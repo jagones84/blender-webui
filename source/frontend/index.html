@@ -144,6 +144,10 @@ if("serviceWorker" in navigator){
   .obj .eye svg{width:15px;height:15px}
   .obj.sel .eye{color:#fff}
   .obj.hiddenobj .nm{opacity:.45;font-style:italic}
+  #outsearch{display:flex;gap:6px;align-items:center;padding:6px 8px;
+             border-bottom:1px solid var(--line);background:var(--panel2)}
+  #outsearch input{flex:1}
+  #searchcount{color:var(--dim);font-size:11px;white-space:nowrap}
   #props{border-top:1px solid var(--line);padding:8px;overflow:auto;max-height:58%}
   #props h4{margin:10px 0 4px;color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
   #props h4:first-child{margin-top:0}
@@ -259,6 +263,10 @@ if("serviceWorker" in navigator){
       </span>
       <button class="iconbtn" id="drawertoggle" title="Chiudi pannelli"></button>
     </div>
+    <div id="outsearch">
+      <input type="text" id="searchobj" placeholder="Cerca pezzo per nome… (es. Fuselage)">
+      <span id="searchcount"></span>
+    </div>
     <div id="outliner"></div>
     <div id="props">
       <h4>Vista</h4>
@@ -276,6 +284,17 @@ if("serviceWorker" in navigator){
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="rotchk"> Auto-rotate</label>
       </div>
       <div class="row" style="color:var(--dim)"><span>Rotazione: un dito/mouse — ruota attorno al punto toccato · Due dita: pinch zoom + pan · Rotella: zoom senza limiti</span></div>
+
+      <h4>Ispezione</h4>
+      <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="ghostchk"> Trasparenza (ghost) sul selezionato</label></div>
+      <div class="row"><span class="lbl">Opacità</span><input type="range" id="ghostalpha" min="0.05" max="0.9" step="0.05" value="0.25"><span id="ghostalphav">0.25</span></div>
+      <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione (slice)</label></div>
+      <div class="row"><span class="lbl">Asse</span>
+        <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select>
+        <button id="clipcenter" type="button">Centra piano</button></div>
+      <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
+      <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-60" max="60" step="1" value="0"><span id="cliprotv">0°</span></div>
+      <div class="row" style="color:var(--dim)"><span>Sezione: trascina il piano arancione nel viewport per spostarlo lungo la sua normale. Trasparenza e sezione sono solo anteprima viewport: non modificano il file .blend né il render.</span></div>
 
       <h4>Oggetto — <span id="selname">nessun oggetto</span></h4>
       <div class="row"><input type="text" id="newname" placeholder="nuovo nome"><button id="rename">Rinomina</button></div>
@@ -549,6 +568,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,2));
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.localClippingEnabled=true;   // sezione: material.clippingPlanes attivi (blocco ispezione)
 container.appendChild(renderer.domElement);
 const scene3=new THREE.Scene();
 const pmrem=new THREE.PMREMGenerator(renderer);
@@ -766,6 +786,8 @@ async function loadGLB(fit=false){
       animAction.setLoop(THREE.LoopRepeat);
     }
     syncVisibility();
+    refreshGhost();
+    refreshClipping();
 
     if(fit) fitView(); else updateSelBox();
     maybeSelfTest();
@@ -983,6 +1005,166 @@ renderer.domElement.addEventListener("pointerdown", e => {
     setStatus("Misura: "+measureDist.toFixed(2)+" unità di scena","ok");
   }
 });
+
+/* ------------------------------------------- ispezione: cerca / ghost / sezione --
+   Strumenti di ISPEZIONE del viewport. Riferimenti (metodo references-first):
+   - KISTERS 3DViewStation (guida ufficiale): "Search by Name" filtra la
+     struttura per nome e seleziona i componenti trovati, poi ISOLATE li
+     mostra da soli; modalita' "Ghost" = oggetti resi trasparenti per
+     vedere dentro l'assieme; show/hide per nodo e "show all"; Section =
+     piano di taglio definito per sistema di coordinate/normale che taglia
+     tutto l'assieme in tempo reale.
+   - Blender: Local View isola il selezionato (qui: op backend "isolate"),
+     occhio Outliner = hide/show del singolo oggetto, Alt+B = clipping
+     region della vista.
+   Realizzazione con i meccanismi standard three.js r160:
+   - RICERCA: filtro per nome sulle righe dell'Outliner; il click sulla
+     riga seleziona l'oggetto (comportamento esistente invariato).
+   - GHOST: solo viewport — il materiale del nodo selezionato viene
+     CLONATO e reso trasparente (il .blend non viene toccato); al
+     ripristino torna il materiale originale.
+   - SEZIONE: renderer.localClippingEnabled + material.clippingPlanes con
+     UN THREE.Plane condiviso da tutti i materiali del modello; il piano
+     arancione (helper) si trascina lungo la sua normale, asse e
+     inclinazione dal pannello Ispezione. Sezione spenta ->
+     clippingPlanes=null e modello di nuovo intero. */
+let outFilter="";
+$("searchobj").oninput=()=>{
+  outFilter=$("searchobj").value.trim().toLowerCase();
+  if(lastState) applyState({state:lastState,history:lastHistory},true);
+};
+
+/* ghost (trasparenza / x-ray) sul nodo selezionato — solo viewport */
+let ghostName=null, ghostValue=0.25;
+function ghostMats(mesh){ return Array.isArray(mesh.material)?mesh.material:[mesh.material]; }
+function setGhostOnNode(node,value){
+  node.traverse(n=>{
+    if(!n.isMesh) return;
+    if(!n.userData.__ghostOrig){
+      n.userData.__ghostOrig=n.material;
+      n.material=Array.isArray(n.material)?n.material.map(m=>m.clone()):n.material.clone();
+    }
+    ghostMats(n).forEach(mt=>{ mt.transparent=true; mt.opacity=value; mt.depthWrite=false; mt.needsUpdate=true; });
+  });
+}
+function clearGhostOnNode(node){
+  if(!node) return;
+  node.traverse(n=>{
+    if(!n.isMesh||!n.userData.__ghostOrig) return;
+    ghostMats(n).forEach(mt=>mt.dispose());
+    n.material=n.userData.__ghostOrig;
+    delete n.userData.__ghostOrig;
+  });
+}
+function refreshGhost(){
+  if(ghostName && $("ghostchk").checked && nodeByName[ghostName])
+    setGhostOnNode(nodeByName[ghostName],ghostValue);
+}
+$("ghostchk").onchange=()=>{
+  if($("ghostchk").checked){
+    if(!selected){ setStatus("Trasparenza: prima seleziona un oggetto nell'Outliner","err"); $("ghostchk").checked=false; return; }
+    ghostName=selected; ghostValue=+$("ghostalpha").value;
+    if(nodeByName[ghostName]) setGhostOnNode(nodeByName[ghostName],ghostValue);
+    setStatus("Trasparenza (ghost) su "+ghostName+": opacità "+ghostValue+" — solo viewport, il .blend non cambia","");
+  }else{
+    if(ghostName) clearGhostOnNode(nodeByName[ghostName]);
+    ghostName=null;
+    setStatus("Trasparenza rimossa: materiale di nuovo opaco","ok");
+  }
+};
+$("ghostalpha").oninput=()=>{
+  $("ghostalphav").textContent=$("ghostalpha").value;
+  ghostValue=+$("ghostalpha").value;
+  if(ghostName && nodeByName[ghostName]) setGhostOnNode(nodeByName[ghostName],ghostValue);
+};
+
+/* sezione (slice): un THREE.Plane condiviso da tutti i materiali */
+const clipPlane=new THREE.Plane(new THREE.Vector3(-1,0,0),0);
+let clipOn=false, clipAxis="X", clipTilt=0, clipPosFrac=0, clipDist=0, clipBase=null;
+const clipAnchor=new THREE.Object3D(); clipAnchor.name="__bwui_clipanchor"; scene3.add(clipAnchor);
+const clipHelper=new THREE.Mesh(new THREE.PlaneGeometry(1,1),
+  new THREE.MeshBasicMaterial({color:0xea7600,transparent:true,opacity:0.16,
+    side:THREE.DoubleSide,depthWrite:false}));
+clipHelper.name="__bwui_clipplane"; clipHelper.visible=false; clipHelper.renderOrder=997;
+clipAnchor.add(clipHelper);
+function clipNormalVec(){
+  const b={X:new THREE.Vector3(1,0,0),Y:new THREE.Vector3(0,1,0),Z:new THREE.Vector3(0,0,1)}[clipAxis].clone();
+  if(clipTilt){
+    let r=new THREE.Vector3().crossVectors(b,new THREE.Vector3(0,1,0));
+    if(r.lengthSq()<1e-6) r.set(1,0,0); else r.normalize();
+    b.applyAxisAngle(r,THREE.MathUtils.degToRad(clipTilt));
+  }
+  return b;
+}
+function clipComputeBase(){
+  const b=subjectBox()||modelCenter(); if(!b) return false;
+  clipBase={center:b.getCenter(new THREE.Vector3()),
+            radius:b.getBoundingSphere(new THREE.Sphere()).radius};
+  const s=clipBase.radius*2.4; clipHelper.scale.set(s,s,1);
+  return true;
+}
+function clipUpdate(){
+  if(!clipBase) return;
+  const n=clipNormalVec();
+  clipDist=clipPosFrac*clipBase.radius;
+  const p=clipBase.center.clone().addScaledVector(n,clipDist);
+  clipPlane.setFromNormalAndCoplanarPoint(n,p);
+  clipAnchor.position.copy(p);
+  clipAnchor.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),n);
+  $("clipposv").textContent=clipDist.toFixed(2);
+}
+function refreshClipping(){
+  if(clipOn && model && clipComputeBase()) clipUpdate();
+  if(model) model.traverse(n=>{
+    if(!n.isMesh) return;
+    ghostMats(n).forEach(mt=>{ mt.clippingPlanes=clipOn?[clipPlane]:null; mt.clipShadows=true; });
+  });
+  clipHelper.visible=clipOn;
+}
+$("clipchk").onchange=()=>{
+  clipOn=$("clipchk").checked;
+  if(clipOn && (!model || !clipComputeBase())){
+    setStatus("Sezione: nessun modello caricato","err");
+    $("clipchk").checked=false; clipOn=false; refreshClipping(); return;
+  }
+  if(clipOn) clipUpdate();
+  refreshClipping();
+  setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): trascina il piano arancione nel viewport")
+                  :"Sezione spenta: modello intero", clipOn?"":"ok");
+};
+$("clipaxis").onchange=()=>{ clipAxis=$("clipaxis").value; if(clipOn) clipUpdate(); };
+$("clippos").oninput=()=>{ clipPosFrac=+$("clippos").value; if(clipOn) clipUpdate(); };
+$("cliprot").oninput=()=>{ clipTilt=+$("cliprot").value; $("cliprotv").textContent=clipTilt+"°"; if(clipOn) clipUpdate(); };
+$("clipcenter").onclick=()=>{ clipPosFrac=0; $("clippos").value=0; if(clipOn) clipUpdate(); };
+/* drag del piano: pointerdown sul piano arancione -> l'ancora scorre lungo
+   la normale (punto del segmento-normale piu' vicino al raggio del
+   pointer: Ray.distanceSqToSegment, lo stesso calcolo interno di three).
+   Durante il drag OrbitControls e' disabilitato, come per gizmo/penna. */
+let clipDragging=false;
+renderer.domElement.addEventListener("pointerdown",e=>{
+  if(e.button!==undefined&&e.button>0) return;
+  if(!clipOn||activePointers.size>1||tc.dragging) return;
+  if(activeTool==="annotate"||activeTool==="measure"||activeTool==="cursor") return;
+  const r=renderer.domElement.getBoundingClientRect();
+  const nd=new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(nd,camera3);
+  if(!ray.intersectObject(clipHelper,false).length) return;
+  clipDragging=true; controls.enabled=false; downPos=null; desiredTarget=null;
+});
+renderer.domElement.addEventListener("pointermove",e=>{
+  if(!clipDragging||!clipBase) return;
+  const n=clipPlane.normal;
+  const seg0=clipBase.center.clone().addScaledVector(n,-clipBase.radius);
+  const seg1=clipBase.center.clone().addScaledVector(n, clipBase.radius);
+  const onSeg=new THREE.Vector3();
+  rayFromEvent(e).distanceSqToSegment(seg0,seg1,null,onSeg);
+  clipPosFrac=THREE.MathUtils.clamp(onSeg.sub(clipBase.center).dot(n)/clipBase.radius,-1,1);
+  $("clippos").value=clipPosFrac;
+  clipUpdate();
+});
+function clipDragEnd(){ if(clipDragging){ clipDragging=false; controls.enabled=true; } }
+renderer.domElement.addEventListener("pointerup",clipDragEnd);
+renderer.domElement.addEventListener("pointercancel",clipDragEnd);
 
 /* ------------------------------------------- timeline: viste + rotazione --
    I tre pulsanti della timeline fanno cose vere:
@@ -1390,7 +1572,17 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get hasAnim(){return !!animAction;},
   get animPlaying(){return animPlaying;},
   get animTime(){return animAction?animAction.time:null;},
-  get rotorQuat(){const n=nodeByName["FanRotor"]; return n?n.quaternion.toArray():null;}};
+  get rotorQuat(){const n=nodeByName["FanRotor"]; return n?n.quaternion.toArray():null;},
+  get outlinerRows(){return document.querySelectorAll("#outliner .obj").length;},
+  get visibleMeshCount(){ let c=0; if(model) model.traverse(n=>{ if(!n.isMesh) return;
+    let v=true,p=n; while(p&&p!==scene3){ if(!p.visible){ v=false; break; } p=p.parent; } if(v) c++; }); return c; },
+  get ghostName(){return ghostName;},
+  get ghostOpacity(){ const n=ghostName?nodeByName[ghostName]:null; if(!n) return null;
+    let op=null; n.traverse(m=>{ if(m.isMesh) op=(Array.isArray(m.material)?m.material[0]:m.material).opacity; }); return op; },
+  get clipOn(){return clipOn;},
+  get clipConstant(){return clipPlane.constant;},
+  get clipNormal(){return clipPlane.normal.toArray();},
+  get clipAnchorPos(){return clipAnchor.position.toArray();}};
 
 
 /* ------------------------------------------------------ Foto -> Modello --
@@ -1485,7 +1677,10 @@ function applyState(j, keepViewport=false){
   if(hb){ if(hiddenMesh>0){ $("hiddenbartext").textContent=hiddenMesh+" oggetti nascosti — viewport ridotto";
       hb.classList.add("on"); } else hb.classList.remove("on"); }
   const out=$("outliner"); out.innerHTML="";
+  let shownRows=0;
   list.forEach(o=>{
+    if(outFilter && o.name.toLowerCase().indexOf(outFilter)<0) return;
+    shownRows++;
     const d=document.createElement("div");
     d.className="obj"+(o.name===selected?" sel":"")+(o.hide_viewport?" hiddenobj":"");
     const nm=document.createElement("span"); nm.className="nm"; nm.textContent=o.name;
@@ -1500,6 +1695,7 @@ function applyState(j, keepViewport=false){
     d.onclick=()=>{ selected=o.name; fillProps(o); applyState({state:st,history:lastHistory},true); selectRemote(o.name); updateSelBox(); };
     out.append(d);
   });
+  $("searchcount").textContent=outFilter?(shownRows+" trovati"):"";
   const sel=list.find(o=>o.name===selected);
   if(sel) fillProps(sel);
   syncVisibility();
