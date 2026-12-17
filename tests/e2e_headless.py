@@ -427,7 +427,7 @@ async def main():
         doc = await c.send("DOM.getDocument", depth=1)
         root = doc["root"]["nodeId"]
         q = await c.send("DOM.querySelector", nodeId=root, selector="#photofile")
-        test_img = "/home/jagones/Repositories/MyRepos/blender-webui/outputs/render.png"
+        test_img = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs", "render.png")
         await c.send("DOM.setFileInputFiles", files=[test_img], nodeId=q["nodeId"])
         await asyncio.sleep(1.5)
         prev_shown = await c.eval("getComputedStyle(document.querySelector('#photopreview')).display")

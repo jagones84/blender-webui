@@ -4,7 +4,13 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$HOME/.config/systemd/user"
-cp "$ROOT/release/blender-webui.service" "$HOME/.config/systemd/user/blender-webui.service"
+BLENDER_BIN="${BLENDER_BIN:-$(ls -d "$HOME"/opt/blender*/blender 2>/dev/null | head -1)}"
+if [ -z "$BLENDER_BIN" ]; then
+  echo "ERRORE: eseguibile Blender non trovato in $HOME/opt. Imposta BLENDER_BIN=/percorso/blender e riprova." >&2
+  exit 1
+fi
+sed -e "s|__WEBUI_ROOT__|$ROOT|g" -e "s|__BLENDER_BIN__|$BLENDER_BIN|g" \
+  "$ROOT/release/blender-webui.service" > "$HOME/.config/systemd/user/blender-webui.service"
 systemctl --user daemon-reload
 systemctl --user enable --now blender-webui.service
 systemctl --user --no-pager status blender-webui.service | head -5
