@@ -925,16 +925,14 @@ renderer.domElement.addEventListener("pointerdown",e=>{
      Tap sullo sfondo = nessun hit = centro invariato. Due dita =
      DOLLY_PAN di OrbitControls (pan + pinch): li' il target si muove. */
   if(activeTool!=="select") return;
-  if(tc.axis) return;                    // puntatore su una maniglia del gizmo
   const hit=pickPoint(e);
   if(!hit) return;                       // sfondo: il centro resta dov'e'
-  if(clipOn){                            // tap sulle FRECCE della sezione (le maniglie vere del
-    const rc=renderer.domElement.getBoundingClientRect();   // gizmo sezione): il pivot non si tocca.
-    const ndc=new THREE.Vector2(((e.clientX-rc.left)/rc.width)*2-1, -((e.clientY-rc.top)/rc.height)*2+1);
-    ray.setFromCamera(ndc,camera3);      // Il piano invece e' un velo semitrasparente che copre mezzo
-    const ch=ray.intersectObjects([clipArrow.cone,clipArrowBack.cone],false);  // schermo: un tap che
-    if(ch.length && ch[0].distance<hit.distance) return;    // colpisce il modello vale come tap sul modello.
-  }
+  /* Nessuna guardia per il gizmo sezione: lo spostamento del pivot e'
+     neutro per la vista (camera e target si muovono insieme), quindi non
+     disturba un eventuale drag del gizmo che parte dallo stesso
+     pointerdown; e con la sezione attiva la freccia-normale proiettata
+     copre quasi tutto il lato visibile del modello — una guardia sulle
+     frecce renderebbe il pivot inutilizzabile proprio in modalita' slice. */
   const delta=hit.point.clone().sub(controls.target);
   if(delta.lengthSq()<1e-12) return;
   camera3.position.add(delta);           // stesso delta: vista ferma, solo pivot nuovo
