@@ -926,14 +926,15 @@ renderer.domElement.addEventListener("pointerdown",e=>{
      DOLLY_PAN di OrbitControls (pan + pinch): li' il target si muove. */
   if(activeTool!=="select") return;
   if(tc.axis) return;                    // puntatore su una maniglia del gizmo
-  if(clipOn){                            // tap su piano/freccia sezione: resta del suo gizmo
-    const rc=renderer.domElement.getBoundingClientRect();
-    const ndc=new THREE.Vector2(((e.clientX-rc.left)/rc.width)*2-1, -((e.clientY-rc.top)/rc.height)*2+1);
-    ray.setFromCamera(ndc,camera3);
-    if(ray.intersectObjects([clipHelper,clipArrow.cone,clipArrowBack.cone],false).length) return;
-  }
   const hit=pickPoint(e);
   if(!hit) return;                       // sfondo: il centro resta dov'e'
+  if(clipOn){                            // tap su piano/freccia sezione SOLO se sono DAVANTI al punto
+    const rc=renderer.domElement.getBoundingClientRect();   // del modello: allora e' del gizmo sezione.
+    const ndc=new THREE.Vector2(((e.clientX-rc.left)/rc.width)*2-1, -((e.clientY-rc.top)/rc.height)*2+1);
+    ray.setFromCamera(ndc,camera3);      // Se invece il modello e' davanti al piano (lato visibile),
+    const ch=ray.intersectObjects([clipHelper,clipArrow.cone,clipArrowBack.cone],false);  // il tap e' sul
+    if(ch.length && ch[0].distance<hit.distance) return;    // modello: il pivot si imposta comunque.
+  }
   const delta=hit.point.clone().sub(controls.target);
   if(delta.lengthSq()<1e-12) return;
   camera3.position.add(delta);           // stesso delta: vista ferma, solo pivot nuovo
