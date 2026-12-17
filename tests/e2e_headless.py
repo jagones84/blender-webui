@@ -639,6 +639,68 @@ async def main():
         report("12b2 desktop left-click selects a piece (6px hand jitter)",
                bool(sel_click), f"points={len(pts or [])} result={sel_click}")
 
+        # 12b3 (desktop): the click must select the piece that IS UNDER THE
+        # CURSOR, and it must not move the view. Regression (2026-12-18): the
+        # "pivot" handler translated the camera by delta on every
+        # pointerdown, so the image slid by that delta on each click (first
+        # click right, then 7/7 wrong) and a right click shifted/zoomed the
+        # view. Measured with frontmost-point raycast + camera position.
+        await c.eval("window.__setActiveTool('select')")
+        F = """(() => { const b=window.__bwui,THREE=b.THREE,cam=b.camera3;
+          const cv=document.querySelector('canvas'), r=cv.getBoundingClientRect();
+          const ray=new THREE.Raycaster(); const names=new Set();
+          b.model.traverse(m=>{ if(m.isMesh) names.add(m.name); });
+          const found={};
+          const x1=Math.min(r.right,innerWidth)-8, y1=Math.min(r.bottom,innerHeight)-8;
+          for(let y=r.top+8;y<y1;y+=7){ for(let x=r.left+8;x<x1;x+=7){
+            if(document.elementFromPoint(x,y)!==cv) continue;  // overlay on top
+            const nd=new THREE.Vector2(((x-r.left)/r.width)*2-1,-((y-r.top)/r.height)*2+1);
+            ray.setFromCamera(nd,cam); const hs=ray.intersectObject(b.model,true);
+            if(!hs.length) continue; let n=hs[0].object;
+            while(n&&!names.has(n.name)) n=n.parent;
+            if(n&&names.has(n.name)&&!found[n.name]) found[n.name]={x,y}; } }
+          return found; })()"""
+        front = await c.eval(F) or {}
+        cam_pos = "window.__bwui.camera3.position.toArray()"
+        hits_ok, tried = 0, 0
+        for nm, pt in list(front.items())[:6]:
+            before = await c.eval("window.__bwui.selectedName")
+            if nm == before:
+                continue
+            p0 = await c.eval(cam_pos)
+            await c.send("Input.dispatchMouseEvent", type="mouseMoved", x=pt["x"], y=pt["y"])
+            await c.send("Input.dispatchMouseEvent", type="mousePressed",
+                         x=pt["x"], y=pt["y"], button="left", clickCount=1)
+            await asyncio.sleep(0.05)
+            await c.send("Input.dispatchMouseEvent", type="mouseReleased",
+                         x=pt["x"], y=pt["y"], button="left", clickCount=1)
+            await asyncio.sleep(0.35)
+            tried += 1
+            sel = await c.eval("window.__bwui.selectedName")
+            p1 = await c.eval(cam_pos)
+            moved = max(abs(a - b) for a, b in zip(p0, p1))
+            if sel == nm and moved < 1e-6:
+                hits_ok += 1
+            else:
+                print(f"   miss piece={nm!r} selected={sel!r} camera_moved={moved:.6f}")
+        have_box = await c.eval(
+            "window.__bwui.scene3.children.some(o=>o.type==='BoxHelper')")
+        # a right CLICK must not move the camera either
+        r0 = await c.eval(cam_pos)
+        rpt = list(front.values())[0] if front else {"x": 400, "y": 400}
+        await c.send("Input.dispatchMouseEvent", type="mousePressed",
+                     x=rpt["x"], y=rpt["y"], button="right", clickCount=1)
+        await asyncio.sleep(0.05)
+        await c.send("Input.dispatchMouseEvent", type="mouseReleased",
+                     x=rpt["x"], y=rpt["y"], button="right", clickCount=1)
+        await asyncio.sleep(0.3)
+        r1 = await c.eval(cam_pos)
+        r_moved = max(abs(a - b) for a, b in zip(r0, r1))
+        report("12b3 click selects the piece under the cursor, no view shift "
+               "(left & right)", tried > 0 and hits_ok == tried and bool(have_box)
+               and r_moved < 1e-6,
+               f"frontmost={tried} ok={hits_ok} box={bool(have_box)} rclick_cam_move={r_moved:.6f}")
+
         # back to mobile for the tap tests
         await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
                      deviceScaleFactor=2, mobile=True)

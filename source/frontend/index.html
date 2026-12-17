@@ -119,7 +119,7 @@ if("serviceWorker" in navigator){
   #glcanvas{position:absolute;inset:0}
   #glcanvas.checker{background:repeating-conic-gradient(#3a3a3a 0% 25%, #2c2c2c 0% 50%) 0 0/24px 24px}
   #glcanvas canvas{display:block;touch-action:none}
-  #renderimg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#111;display:none;z-index:5}
+  #renderimg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#111;display:none;z-index:5;pointer-events:none}
   /* Render ▸ Render Animation / View Animation (Ctrl-F12 / Ctrl-F11):
      playback bar of the rendered PNG sequence. */
   #animbar{display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:44px;z-index:12;
@@ -1106,48 +1106,24 @@ renderer.domElement.addEventListener("pointerdown",e=>{
   if(anyGizmoDragging()) return;             // il drag e' del gizmo, non dell'orbita
   if(activeTool==="annotate"||activeTool==="measure") return;  // niente retarget/select: il gesto e' dello strumento
   downPos=[e.clientX,e.clientY];
-  /* Centro di rotazione = punto toccato (chiarimento John 2026-12-17):
-     il tap sul modello imposta controls.target ESATTAMENTE sul punto del
-     raycast, qui al pointerdown, una sola volta; camera e target si
-     spostano dello stesso delta, quindi la vista NON salta — cambia solo
-     il pivot. Il drag a un dito che segue ruota attorno a quel centro e
-     il target non viene MAI ritoccato durante il trascinamento (niente
-     lerp, niente retarget in pointermove: era quello il decentramento).
-     Tap sullo sfondo = nessun hit = centro invariato. Due dita =
-     DOLLY_PAN di OrbitControls (pan + pinch): li' il target si muove. */
-  /* Il pivot NON viene applicato in questo handler: vedi il listener in
-     capture sul contenitore del canvas, subito sotto. Motivo:
-     TransformControls registra il suo pointerdown sul canvas PRIMA di
-     questo handler e, se il tap cade su una sua maniglia (col gizmo
-     sezione agganciato succede quasi sempre: anelli e piani-picker
-     coprono il modello), alza tc.dragging PRIMA che questo handler giri,
-     facendolo uscire dal controllo if(tc.dragging) qui sopra — il pivot
-     non si impostava mai con la sezione attiva. Qui resta solo la
-     contabilita' dei puntatori per il tap-select. */
+  /* Nessun pivot qui: il tap NON deve muovere la vista (v. sotto). Questo
+     handler fa solo la contabilita' dei puntatori per il tap-select:
+     downPos viene letto dal pointerup sul canvas. */
 });
-/* Pivot in capture: il contenitore del canvas riceve l'evento in fase di
-   discesa, PRIMA dei listener sul canvas (OrbitControls e
-   TransformControls). Lo shift e' neutro per la vista (camera e target
-   si muovono dello stesso delta), quindi non disturba l'eventuale drag
-   del gizmo che parte dallo stesso pointerdown: il gizmo continua a
-   funzionare, e il pivot viene impostato comunque. */
-let capPointers=0;
-renderer.domElement.parentNode.addEventListener("pointerdown",e=>{
-  capPointers++;
-  if(capPointers>1) return;              // secondo dito: gesto pan/pinch, niente pivot
-  if(e.target!==renderer.domElement) return;
-  if(anyGizmoDragging()) return;
-  if(activeTool!=="select") return;
-  const hit=pickPoint(e);
-  if(!hit) return;                       // sfondo: il centro resta dov'e'
-  const delta=hit.point.clone().sub(controls.target);
-  if(delta.lengthSq()<1e-12) return;
-  camera3.position.add(delta);           // stesso delta: vista ferma, solo pivot nuovo
-  controls.target.copy(hit.point);
-  desiredTarget=null;
-},true);
-renderer.domElement.parentNode.addEventListener("pointerup",()=>{ capPointers=Math.max(0,capPointers-1); },true);
-renderer.domElement.parentNode.addEventListener("pointercancel",()=>{ capPointers=Math.max(0,capPointers-1); },true);
+/* NO orbit pivot on pointerdown (removed 2026-12-18, measured).
+   An earlier version moved controls.target (and camera3.position) to the
+   clicked point so the orbit would spin around it. BOTH forms change the
+   view, and that was the operator's bug:
+     - moving camera+target by the same delta SLIDES the image (first click
+       on the right piece, then 7/7 wrong because the model had slid under
+       the cursor);
+     - moving ONLY the target is no better: OrbitControls re-aims the camera
+       (lookAt(target)) on its next update, so the view ROTATES. Measured:
+       same camera position, different camera orientation, and the app's own
+       raycast at the same screen point returned 0 hits.
+   Any target change re-aims the camera, so the pivot feature is incompatible
+   with a click that must not move the view. Orbit now spins around the
+   current target (the model centre): standard, predictable, Blender-like. */
 renderer.domElement.addEventListener("pointercancel",e=>{ activePointers.delete(e.pointerId); });
 renderer.domElement.addEventListener("pointerup",e=>{
   activePointers.delete(e.pointerId);
@@ -1170,7 +1146,13 @@ renderer.domElement.addEventListener("pointerup",e=>{
         return;
       }
     }
-    selected=n.name; selBoxExplicit=false; const o=lastState.objects.find(x=>x.name===selected);
+    /* Selezione dal viewport: mostra il box ciano attorno al pezzo (era
+       solo della selezione da Outliner) e, se in quel momento e' mostrato
+       un render/animazione, torna alla vista 3D — l'immagine non deve
+       mangiarsi il click (bug 2026-12-18: "non riesco a selezionare i
+       pezzi col click sinistro con i frame intorno"). */
+    if($("renderimg") && $("renderimg").style.display!=="none") show3D();
+    selected=n.name; selBoxExplicit=true; const o=lastState.objects.find(x=>x.name===selected);
     if(o) fillProps(o); applyState({state:lastState,history:lastHistory}); selectRemote(selected); updateSelBox(); }
 });
 

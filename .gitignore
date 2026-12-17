@@ -36,3 +36,8 @@ venv/
 
 # Local worktrees (superpowers using-git-worktrees)
 .worktrees/
+
+# Agent tooling: maintainer-only, never part of the product. .trae/ holds the
+# project agent rules (branch policy, deploy + restart verification, UI
+# contract) that let any agent cope with THIS git folder. Keep it local.
+.trae/
