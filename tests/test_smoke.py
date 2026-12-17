@@ -238,7 +238,17 @@ class ApiSmokeTest(unittest.TestCase):
         objects = data["state"]["objects"]
         self.assertGreater(len(objects), 0)
         names = {o["name"] for o in objects}
-        self.assertIn("Fuselage", names)  # default example scene: the Osprey
+        # Contract, not a specific scene: the loaded scene is whatever the
+        # user last opened (data/current.blend). The old hard assertion on
+        # "Fuselage" (the Osprey example) failed the moment another scene was
+        # loaded from the UI -- turbofan_test via File > Apri scena
+        # (2026-12-18), which says nothing about the API being broken.
+        active = data["state"].get("active")
+        self.assertTrue(active)
+        self.assertIn(active, names)
+        for o in objects[:5]:
+            self.assertIn("type", o)
+            self.assertEqual(len(o["location"]), 3)
 
     def test_photo_job_lifecycle(self):
         # 1x1 transparent PNG
