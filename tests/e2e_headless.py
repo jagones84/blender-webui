@@ -603,6 +603,42 @@ async def main():
                bool(picked and ran), f"picked={picked} status_ok={ran}")
         await api("show_all", {})
 
+        # 12b2 (desktop): with the Select tool active, a left click in the
+        # viewport selects a piece EVEN with the few-pixel hand jitter of a
+        # real mouse click. Regression (2026-12-18): the old 4px
+        # click-vs-drag threshold swallowed every jittery desktop click, so
+        # clicking a piece looked like it did nothing.
+        await c.eval("window.__setActiveTool('select')")
+        pts = await c.eval("""(() => {
+          const b = window.__bwui; if (!b || !b.model) return null;
+          const THREE = b.THREE, r = document.querySelector('canvas').getBoundingClientRect();
+          const out = [];
+          b.model.traverse(n => { if (!n.isMesh) return;
+            const cc = new THREE.Box3().setFromObject(n).getCenter(new THREE.Vector3());
+            const v = cc.clone().project(b.camera3); if (v.z < -1 || v.z > 1) return;
+            const x = r.left + (v.x * 0.5 + 0.5) * r.width;
+            const y = r.top + (-v.y * 0.5 + 0.5) * r.height;
+            if (x > r.left + 6 && x < r.right - 6 && y > r.top + 6 && y < r.bottom - 6)
+              out.push({x, y}); });
+          return out; })()""")
+        sel_click = None
+        for p in (pts or [])[:30]:
+            before = await c.eval("window.__bwui.selectedName")
+            jx, jy = p["x"] + 6, p["y"] + 6   # a real click is never motionless
+            await c.send("Input.dispatchMouseEvent", type="mouseMoved", x=p["x"], y=p["y"])
+            await c.send("Input.dispatchMouseEvent", type="mousePressed",
+                         x=p["x"], y=p["y"], button="left", clickCount=1)
+            await c.send("Input.dispatchMouseEvent", type="mouseMoved", x=jx, y=jy, button="left")
+            await asyncio.sleep(0.05)
+            await c.send("Input.dispatchMouseEvent", type="mouseReleased",
+                         x=jx, y=jy, button="left", clickCount=1)
+            await asyncio.sleep(0.35)
+            after = await c.eval("window.__bwui.selectedName")
+            if after and after != before:
+                sel_click = f"{before} -> {after}"; break
+        report("12b2 desktop left-click selects a piece (6px hand jitter)",
+               bool(sel_click), f"points={len(pts or [])} result={sel_click}")
+
         # back to mobile for the tap tests
         await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
                      deviceScaleFactor=2, mobile=True)
