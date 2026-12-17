@@ -73,6 +73,12 @@ def state_dump():
         "resolution": [scene.render.resolution_x, scene.render.resolution_y],
         "world_color": world,
         "film_transparent": bool(scene.render.film_transparent),
+        # Animation range/fps: Render ▸ Render Animation and the timeline
+        # scrub need them (Blender: scene.frame_start/frame_end/render.fps).
+        "frame_start": int(scene.frame_start),
+        "frame_end": int(scene.frame_end),
+        "frame_current": int(scene.frame_current),
+        "fps": int(scene.render.fps),
     }
 
 
@@ -325,6 +331,85 @@ def do_render(p, runtime_dir, out_name="render.png"):
             "device_type": device_used, "gpu_devices": gpu_names,
             "resolution": [scene.render.resolution_x,
                            scene.render.resolution_y]}
+
+
+# One click of "Render Animation" must never launch an unbounded job: the
+# frame range is clamped to this many frames. Blender renders the whole
+# range, but the Web UI runs one headless Blender per action, so it bounds
+# the job (2 s at 24 fps) and says so in the status line.
+ANIM_MAX_FRAMES = 24
+
+
+def do_render_animation(p, runtime_dir):
+    """Render the active scene's animation (Blender: Render ▸ Render
+    Animation, Ctrl-F12). Frames are written as a PNG sequence under
+    outputs/anim/ so the Web UI can play them back (View Animation)."""
+    import glob
+    scene = bpy.context.scene
+    ensure_render_setup(scene)
+    apply_render_params(scene, p)
+    device_used, gpu_names = "n/a (Eevee GPU via OpenGL/Vulkan)", []
+    if scene.render.engine == "CYCLES":
+        device_used, gpu_names = setup_cycles_gpu(scene)
+        scene.cycles.use_denoising = True
+    f0 = int(p.get("frame_start") or scene.frame_start)
+    f1 = int(p.get("frame_end") or scene.frame_end)
+    if f1 < f0:
+        f1 = f0
+    try:
+        max_frames = max(1, int(p.get("max_frames") or ANIM_MAX_FRAMES))
+    except (TypeError, ValueError):
+        max_frames = ANIM_MAX_FRAMES
+    clamped = (f1 - f0 + 1) > max_frames
+    if clamped:
+        f1 = f0 + max_frames - 1
+    scene.frame_start, scene.frame_end = f0, f1
+    outdir = os.path.join(runtime_dir, "anim")
+    os.makedirs(outdir, exist_ok=True)
+    for old in glob.glob(os.path.join(outdir, "frame_*.png")):
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    scene.render.filepath = os.path.join(outdir, "frame_")
+    scene.render.image_settings.file_format = "PNG"
+    bpy.ops.render.render(animation=True)
+    frames = sorted(os.path.basename(x)
+                    for x in glob.glob(os.path.join(outdir, "frame_*.png")))
+    info = {"frames": frames, "count": len(frames),
+            "frame_start": f0, "frame_end": f1, "clamped": clamped,
+            "max_frames": max_frames, "fps": int(scene.render.fps),
+            "engine": scene.render.engine,
+            "resolution": [scene.render.resolution_x,
+                           scene.render.resolution_y]}
+    # Persisted so the sequence survives a page reload (GET /api/anim reads
+    # it): View Animation plays the last really rendered sequence.
+    with open(os.path.join(outdir, "info.json"), "w") as f:
+        json.dump(info, f)
+    info["anim_dir"] = outdir
+    info["device_type"] = device_used
+    info["gpu_devices"] = gpu_names
+    return info
+
+
+def do_render_audio(p, runtime_dir):
+    """Blender: Render ▸ Render Audio — "Mix the scene's audio to a sound
+    file". Real mixdown via bpy; honest error when the scene carries no
+    audio (a plain 3D scene has none)."""
+    scene = bpy.context.scene
+    seq = getattr(scene, "sequence_editor", None)
+    has_sound = False
+    if seq is not None:
+        try:
+            has_sound = any(s.type == "SOUND" for s in seq.sequences)
+        except Exception:
+            has_sound = False
+    if not has_sound:
+        raise ValueError("nessun audio nella scena: il Video Sequencer non "
+                         "contiene suoni da mixare")
+    out = os.path.join(runtime_dir, "scene_audio.wav")
+    bpy.ops.sound.mixdown(filepath=out, container="WAV", codec="PCM")
+    return {"audio_path": out, "file": os.path.basename(out)}
 
 
 def do_snapshot(p, runtime_dir):
@@ -653,6 +738,10 @@ def main():
             changed = True
         elif op == "render":
             result.update(do_render(p, outputs_dir))
+        elif op == "render_animation":
+            result.update(do_render_animation(p, outputs_dir))
+        elif op == "render_audio":
+            result.update(do_render_audio(p, outputs_dir))
         elif op == "snapshot":
             result.update(do_snapshot(p, outputs_dir))
         elif op == "save_copy":
