@@ -924,21 +924,39 @@ renderer.domElement.addEventListener("pointerdown",e=>{
      lerp, niente retarget in pointermove: era quello il decentramento).
      Tap sullo sfondo = nessun hit = centro invariato. Due dita =
      DOLLY_PAN di OrbitControls (pan + pinch): li' il target si muove. */
+  /* Il pivot NON viene applicato in questo handler: vedi il listener in
+     capture sul contenitore del canvas, subito sotto. Motivo:
+     TransformControls registra il suo pointerdown sul canvas PRIMA di
+     questo handler e, se il tap cade su una sua maniglia (col gizmo
+     sezione agganciato succede quasi sempre: anelli e piani-picker
+     coprono il modello), alza tc.dragging PRIMA che questo handler giri,
+     facendolo uscire dal controllo if(tc.dragging) qui sopra — il pivot
+     non si impostava mai con la sezione attiva. Qui resta solo la
+     contabilita' dei puntatori per il tap-select. */
+});
+/* Pivot in capture: il contenitore del canvas riceve l'evento in fase di
+   discesa, PRIMA dei listener sul canvas (OrbitControls e
+   TransformControls). Lo shift e' neutro per la vista (camera e target
+   si muovono dello stesso delta), quindi non disturba l'eventuale drag
+   del gizmo che parte dallo stesso pointerdown: il gizmo continua a
+   funzionare, e il pivot viene impostato comunque. */
+let capPointers=0;
+renderer.domElement.parentNode.addEventListener("pointerdown",e=>{
+  capPointers++;
+  if(capPointers>1) return;              // secondo dito: gesto pan/pinch, niente pivot
+  if(e.target!==renderer.domElement) return;
+  if(tc.dragging) return;
   if(activeTool!=="select") return;
   const hit=pickPoint(e);
   if(!hit) return;                       // sfondo: il centro resta dov'e'
-  /* Nessuna guardia per il gizmo sezione: lo spostamento del pivot e'
-     neutro per la vista (camera e target si muovono insieme), quindi non
-     disturba un eventuale drag del gizmo che parte dallo stesso
-     pointerdown; e con la sezione attiva la freccia-normale proiettata
-     copre quasi tutto il lato visibile del modello — una guardia sulle
-     frecce renderebbe il pivot inutilizzabile proprio in modalita' slice. */
   const delta=hit.point.clone().sub(controls.target);
   if(delta.lengthSq()<1e-12) return;
   camera3.position.add(delta);           // stesso delta: vista ferma, solo pivot nuovo
   controls.target.copy(hit.point);
   desiredTarget=null;
-});
+},true);
+renderer.domElement.parentNode.addEventListener("pointerup",()=>{ capPointers=Math.max(0,capPointers-1); },true);
+renderer.domElement.parentNode.addEventListener("pointercancel",()=>{ capPointers=Math.max(0,capPointers-1); },true);
 renderer.domElement.addEventListener("pointercancel",e=>{ activePointers.delete(e.pointerId); });
 renderer.domElement.addEventListener("pointerup",e=>{
   activePointers.delete(e.pointerId);
