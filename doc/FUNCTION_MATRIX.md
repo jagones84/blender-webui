@@ -27,7 +27,7 @@ Verificate dal vivo via API il 2026-12-15 (suite automatica, 52 controlli):
 | Object ▸ Visibility: hide viewport/render per oggetto (occhio Outliner) | ✅ fatto |
 | Outliner ▸ Ricerca per nome: filtro live sulle righe, click = seleziona (come KISTERS "Search by Name") | ✅ fatto (solo viewport) |
 | View ▸ Trasparenza/Ghost sul selezionato: opacità regolabile, materiale clonato nel viewport (come KISTERS "Ghost") | ✅ fatto (solo viewport, non tocca il .blend) |
-| View ▸ Piano di sezione (slice): piano three.js (clippingPlanes), asse X/Y/Z, posizione, inclinazione, drag sul piano nel viewport | ✅ fatto (solo viewport, non tocca il .blend) |
+| View ▸ Piano di sezione (slice) v2: piano three.js (clippingPlanes) + FRECCIA NORMALE visibile, gizmo TransformControls sul piano in spazio locale (Sposta = lungo la normale, Ruota = inclina; pattern xeokit/KISTERS), preset asse X/Y/Z, posizione, inclinazione nel pannello rail sinistro; taglio netto verificato (pixel lato tagliato = 0) | ✅ fatto (solo viewport, non tocca il .blend) |
 | View Layer ▸ Isolate (equivalente web di Local View) | ✅ fatto (scena-intero, v. limiti) |
 | Scene ▸ World color, Film Transparent | ✅ fatto |
 | Render ▸ Motore Cycles (GPU OptiX) / Eevee | ✅ fatto |
