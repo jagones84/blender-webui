@@ -1798,8 +1798,10 @@ new ResizeObserver(resize).observe(container); resize();
   if(selBox) selBox.update(); renderer.render(scene3,camera3); })();
 
 
-/* self-test (?selftest=1): simula un pointerdown su un punto noto del
-   modello e verifica che controls.target venga impostato su quel punto. */
+/* self-test (?selftest=1): simula un click completo (pointerdown+pointerup)
+   su un punto noto del modello e verifica il contratto attuale: il
+   pointerdown NON muove ne' il target ne' la camera (nessun pivot) e il
+   click seleziona il pezzo sotto il cursore. */
 let selfTestDone=false;
 function maybeSelfTest(){
   if(selfTestDone || !new URLSearchParams(location.search).has("selftest")) return;
@@ -1831,24 +1833,29 @@ function maybeSelfTest(){
         }
       }
       if(cx===null){ out.textContent="SELFTEST SKIP: nessun hit sulla griglia"; return; }
-      const before=controls.target.clone();
-      /* punto atteso: stesso raycast del handler, calcolato prima del tap */
+      /* contratto attuale (2026-12-18): nessun pivot sul pointerdown, la
+         vista non si muove, il click seleziona il pezzo sotto il cursore.
+         Un pivot sul pointerdown faceva scivolare/ruotare la vista a ogni
+         click: quel comportamento e' il bug, qui lo si verifica INVERSO. */
       const ndx=new THREE.Vector2(((cx-r.left)/r.width)*2-1, -((cy-r.top)/r.height)*2+1);
       ray.setFromCamera(ndx,camera3);
       const expHits=model?ray.intersectObject(model,true):[];
       if(!expHits.length){ out.textContent="SELFTEST SKIP: nessun hit atteso"; return; }
-      const hitPoint=expHits[0].point.clone();
-      const ev=new PointerEvent("pointerdown",{clientX:cx,clientY:cy,bubbles:true,pointerId:1,pointerType:"mouse"});
-      renderer.domElement.dispatchEvent(ev);
-      /* meccanismo attuale: il target viene impostato in modo atomico al
-         pointerdown (niente lerp): la verifica e' immediata. */
-      const dBefore=before.distanceTo(hitPoint);
-      const dAfter=controls.target.distanceTo(hitPoint);
-      out.textContent=(dAfter<0.05?"SELFTEST PASS":"SELFTEST FAIL")+
-        " target "+before.toArray().map(v=>v.toFixed(2)).join(",")+
-        " -> "+controls.target.toArray().map(v=>v.toFixed(2)).join(",")+
-        " hit "+hitPoint.toArray().map(v=>v.toFixed(2)).join(",")+
-        " dist "+dBefore.toFixed(3)+" -> "+dAfter.toFixed(3);
+      let hitName=expHits[0].object; while(hitName && !hitName.name) hitName=hitName.parent;
+      hitName=hitName&&hitName.name;
+      const tBefore=controls.target.clone(), camBefore=camera3.position.clone(), qBefore=camera3.quaternion.clone();
+      const down=new PointerEvent("pointerdown",{clientX:cx,clientY:cy,button:0,pointerId:1,pointerType:"mouse",bubbles:true});
+      const up=new PointerEvent("pointerup",{clientX:cx,clientY:cy,button:0,pointerId:1,pointerType:"mouse",bubbles:true});
+      renderer.domElement.dispatchEvent(down);
+      const tMoved=controls.target.distanceTo(tBefore);
+      const cMoved=camBefore.distanceTo(camera3.position)+qBefore.angleTo(camera3.quaternion);
+      renderer.domElement.dispatchEvent(up);
+      const sel=selected;
+      const ok=(!!hitName && tMoved<1e-6 && cMoved<1e-6 && sel===hitName);
+      out.textContent=(ok?"SELFTEST PASS":"SELFTEST FAIL")+
+        " target_moved "+tMoved.toFixed(6)+
+        " cam_moved "+cMoved.toFixed(6)+
+        " selected "+sel+" hit "+hitName;
     }catch(err){ out.textContent="SELFTEST ERROR: "+err.message; }
   },600);
 }
