@@ -43,6 +43,10 @@ lavoro.
   Front/Top/Right/Prospettiva.
 - **File**: apri/importa (`.blend`, `.glb`, `.obj`, `.stl`), upload, Salva,
   Salva copia, download `.glb`/`.blend`, Undo/Redo lato server.
+- **Barra menu** (File / Edit / Render / Window / Help): dropdown reali con
+  le voci di Blender. Ogni voce riproducibile esegue la stessa azione del
+  pulsante corrispondente (no logica duplicata); le altre sono disabilitate
+  col motivo nel tooltip — nessun pulsante finto.
 - **Foto → Modello**: coda di job che ricostruisce un modello da una foto
   (pipeline bpy dedicata) e lo pubblica come scena.
 

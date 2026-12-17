@@ -45,8 +45,10 @@ if("serviceWorker" in navigator){
   header{background:var(--head);border-bottom:1px solid var(--line);padding:0 8px;z-index:30;flex:0 0 auto}
   .menubar{display:flex;align-items:center;gap:2px;min-height:34px}
   .logo{color:#ea7600;font-weight:700;margin-right:8px;font-size:14px;white-space:nowrap}
+  button.menu{border:none;background:none;font:inherit}
   .menu{color:var(--txt);padding:3px 8px;border-radius:3px;cursor:pointer}
   .menu:hover{background:var(--panel)}
+  .menu[aria-expanded="true"]{background:var(--panel)}
   .ver{color:var(--dim);white-space:nowrap}
   .filebox{margin-left:auto;display:flex;gap:6px;align-items:center}
   #savebtn{width:auto;padding:0 10px;gap:5px;font-size:12px;font-weight:600}
@@ -57,6 +59,13 @@ if("serviceWorker" in navigator){
   .menudrop button{display:block;width:100%;text-align:left;background:none;border:none;color:var(--txt);
     padding:7px 10px;border-radius:4px;cursor:pointer;font-size:13px}
   .menudrop button:hover{background:#585b5d}
+  .menudrop .mhead{padding:7px 10px 2px;color:var(--dim);font-size:11px;text-transform:uppercase;
+    letter-spacing:.05em;cursor:default}
+  .menudrop .msep{height:1px;background:var(--line,#555);margin:5px 8px}
+  .menudrop button.mi{display:flex;align-items:center;justify-content:space-between;gap:20px}
+  .menudrop button.mi .k{color:var(--dim);font-size:11px;white-space:nowrap}
+  .menudrop button[disabled]{opacity:.42;cursor:not-allowed}
+  .menudrop button[disabled]:hover{background:none}
   .filebox select{max-width:170px}
   .iconbtn{width:30px;height:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;
            background:#4a4d4f;border:1px solid #5c5f61;color:var(--txt);border-radius:6px;cursor:pointer;flex:0 0 auto}
@@ -245,8 +254,8 @@ if("serviceWorker" in navigator){
 <header>
   <div class="menubar">
     <span class="logo">Blender</span>
-    <span class="menu" id="filemenu_btn">File</span><span class="menu">Edit</span><span class="menu">Render</span>
-    <span class="menu">Window</span><span class="menu">Help</span>
+    <button class="menu" id="filemenu_btn" data-menu="file">File</button><button class="menu" data-menu="edit">Edit</button><button class="menu" data-menu="render">Render</button>
+    <button class="menu" data-menu="window">Window</button><button class="menu" data-menu="help">Help</button>
     <span class="ver">5.3.0 · Web UI v3 (DGX Spark)</span>
     <div class="filebox">
       <button class="iconbtn" id="undo" title="Undo"></button>
@@ -267,11 +276,10 @@ if("serviceWorker" in navigator){
     <span class="ws">Scripting</span>
   </div>
 </header>
-<div class="menudrop" id="filemenu">
-  <button id="fm_open" type="button">Apri scena…</button>
-  <button id="fm_save" type="button">Salva</button>
-  <button id="fm_savecopy" type="button">Salva copia .blend…</button>
-</div>
+<!-- One shared dropdown for all five top-bar menus; its items are built in
+     JS from MENUS so every entry runs the same handler as the matching UI
+     button (or is honestly disabled with the reason in its tooltip). -->
+<div class="menudrop" id="menumain"></div>
 
 <main id="stage">
   <nav class="toolbar" id="toolbar"></nav>
@@ -2407,23 +2415,158 @@ $("savebtn").onclick=doSave;
 function togglePanels(){ $("sidepanel").classList.toggle("open"); }
 $("paneltoggle").onclick=togglePanels;
 $("drawertoggle").onclick=togglePanels;
-/* File menu: a real dropdown wired to the real actions (Apri / Salva /
-   Salva copia). The other top menus keep the honest status message. */
-const fileMenu=$("filemenu"), fileMenuBtn=$("filemenu_btn");
-function closeFileMenu(){ fileMenu.classList.remove("on"); }
-fileMenuBtn.onclick=(e)=>{
-  e.stopPropagation();
-  if(fileMenu.classList.contains("on")){ closeFileMenu(); return; }
-  const r=fileMenuBtn.getBoundingClientRect();
-  fileMenu.style.left=r.left+"px"; fileMenu.style.top=(r.bottom+4)+"px";
-  fileMenu.classList.add("on"); };
-document.addEventListener("click",(e)=>{ if(!fileMenu.contains(e.target)) closeFileMenu(); });
-$("fm_open").onclick=()=>{ closeFileMenu(); $("openscene").click(); };
-$("fm_save").onclick=()=>{ closeFileMenu(); doSave(); };
-$("fm_savecopy").onclick=()=>{ closeFileMenu(); doSaveCopy(); };
-document.querySelectorAll(".menu").forEach(mn=>{ if(mn.id==="filemenu_btn") return;
-  mn.onclick=()=>{
-  setStatus("Menu "+mn.textContent+": non implementato nella Web UI \u2014 usa i pannelli e i pulsanti della barra"); }; });
+/* ------------------------------------------------ Blender top-bar menus --
+   Faithful to Blender's top bar (File / Edit / Render / Window / Help):
+   every entry either invokes the SAME handler as the matching UI control
+   (no duplicated logic, one backend per action) or is disabled with the
+   honest reason in its tooltip. Nothing here pretends to do what the
+   headless backend cannot. Reference: Blender manual, Interface ▸ Window
+   System ▸ Topbar. */
+function menuFocusRename(){
+  document.querySelector("#sidepanel").classList.add("open");
+  if(!selected){ setStatus("Rinomina oggetto attivo: seleziona prima un oggetto","err"); return; }
+  const f=$("newname"); f.focus(); if(f.select) f.select();
+  setStatus("Rinomina oggetto attivo: modifica il campo e premi «Rinomina»","ok");
+}
+function menuDownload(url, name){ const a=document.createElement("a");
+  a.href=url; a.download=name; document.body.append(a); a.click(); a.remove(); }
+function menuSnapshot(v){ const b=document.querySelector('.snap[data-v="'+v+'"]'); if(b) b.click(); }
+function menuWorkspaceStep(d){
+  const tabs=[...document.querySelectorAll("#wsbar .ws")]; if(!tabs.length) return;
+  const i=Math.max(0, tabs.findIndex(t=>t.classList.contains("on")));
+  tabs[(i+d+tabs.length)%tabs.length].click(); }
+function menuFullscreen(){
+  if(document.fullscreenElement){ if(document.exitFullscreen) document.exitFullscreen(); }
+  else if(document.documentElement.requestFullscreen){ document.documentElement.requestFullscreen(); }
+  else setStatus("Schermo intero non supportato da questo browser","err"); }
+function menuSaveScreenshot(){
+  try{ renderer.render(scene3,camera3);
+    const url=renderer.domElement.toDataURL("image/png");
+    menuDownload(url,"blender-webui-viewport.png");
+    setStatus("Screenshot del viewport salvato","ok");
+  }catch(e){ setStatus("Screenshot non disponibile: "+e.message,"err"); } }
+async function menuAbout(){
+  let b="?"; try{ b=(await (await fetch("/api/build")).json()).build; }catch(e){}
+  setStatus("Blender 5.3.0 (headless) · Web UI build "+b+" · scena: "+
+    ($("sceneselect").value||"—")+" · Blender eseguito su questa macchina","ok"); }
+const menuOpenLink=u=>window.open(u,"_blank","noopener");
+
+const MENUS={
+  file:[
+    {t:"Nuovo",k:"Ctrl+N",disabled:true,why:"la Web UI headless lavora su un unico file di lavoro (data/current.blend): \u00abNuovo\u00bb non \u00e8 riproducibile"},
+    {t:"Apri scena\u2026",k:"Ctrl+O",run:openSelectedScene},
+    {t:"Apri recente\u2026",k:"Shift+Ctrl+O",disabled:true,why:"nessuna lista \u00abrecenti\u00bb lato server"},
+    {t:"Ripristina (Revert)",disabled:true,why:"non esiste una versione salvata precedente da ripristinare"},
+    {t:"Recupera\u2026",disabled:true,why:"nessun auto-save / crash recovery headless"},
+    {sep:1},
+    {t:"Salva",k:"Ctrl+S",run:doSave},
+    {t:"Salva con nome\u2026",k:"Shift+Ctrl+S",disabled:true,why:"il file di lavoro \u00e8 fisso (data/current.blend): usa \u00abSalva copia\u00bb (va in data/scenes/)"},
+    {t:"Salva copia\u2026",run:doSaveCopy},
+    {t:"Salva incrementale",k:"Ctrl+Alt+S",disabled:true,why:"non esposto nella Web UI"},
+    {sep:1},
+    {head:"Importa / Esporta"},
+    {t:"Importa file\u2026 (.blend/.glb/.gltf/.obj/.stl)",run:()=>$("uploadbtn").click()},
+    {t:"Scarica viewport .glb",run:()=>menuDownload("/files/current.glb","current.glb")},
+    {t:"Scarica scena .blend",run:()=>menuDownload("/files/current.blend","scene.blend")},
+    {sep:1},
+    {t:"Esci",k:"Ctrl+Q",disabled:true,why:"una pagina web non pu\u00f2 chiudere il servizio Blender"},
+  ],
+  edit:[
+    {t:"Annulla",k:"Ctrl+Z",run:()=>$("undo").click()},
+    {t:"Ripeti",k:"Shift+Ctrl+Z",run:()=>$("redo").click()},
+    {t:"Cronologia annulla",disabled:true,why:"nella barra c'\u00e8 solo il conteggio undo/redo"},
+    {sep:1},
+    {t:"Rinomina oggetto attivo",k:"F2",run:menuFocusRename},
+    {t:"Rinomina multipla",disabled:true,why:"non esposto nella Web UI"},
+    {sep:1},
+    {head:"Selezione (da Object \u25b8 Select)"},
+    {t:"Seleziona tutto",k:"Ctrl+A",run:()=>$("selall").click()},
+    {t:"Deseleziona tutto",k:"Alt+A",run:()=>$("selnone").click()},
+    {t:"Inverti selezione",k:"Ctrl+I",run:()=>$("selinvert").click()},
+    {sep:1},
+    {t:"Blocca modalit\u00e0 oggetto",disabled:true,why:"la Web UI non ha modalit\u00e0 di editing: le operazioni agiscono sull'oggetto attivo"},
+    {t:"Preferenze\u2026",k:"Ctrl+,",disabled:true,why:"nessun pannello preferenze in questa Web UI"},
+  ],
+  render:[
+    {t:"Render immagine",k:"F12",run:()=>$("renderbtn").click()},
+    {t:"Render animazione",k:"Ctrl+F12",disabled:true,why:"la Web UI renderizza il frame corrente; nessun render di sequenza headless"},
+    {t:"Render audio",disabled:true,why:"nessuna scena audio in questa Web UI"},
+    {sep:1},
+    {head:"Viste rapide (snapshot PNG)"},
+    {t:"Frontale",run:()=>menuSnapshot("front")},
+    {t:"Sopra",run:()=>menuSnapshot("top")},
+    {t:"Laterale",run:()=>menuSnapshot("right")},
+    {t:"Prospettiva",run:()=>menuSnapshot("persp")},
+    {sep:1},
+    {t:"Mostra ultimo render",k:"F11",run:()=>$("showrender").click()},
+    {t:"Torna alla vista 3D",run:()=>$("show3d").click()},
+    {t:"Blocca interfaccia",disabled:true,why:"niente interfaccia da bloccare: il backend serializza gi\u00e0 i job"},
+  ],
+  window:[
+    {t:"Mostra/nascondi pannelli",run:togglePanels},
+    {t:"Pannello Sezione (slice)",run:()=>{ const b=$("sectionbtn"); if(b) b.click(); }},
+    {t:"Legenda gesti",run:()=>$("gesturebtn").click()},
+    {sep:1},
+    {t:"Vista 3D",run:()=>$("show3d").click()},
+    {t:"Ultimo render",run:()=>$("showrender").click()},
+    {t:"Schermo intero",run:menuFullscreen},
+    {t:"Salva screenshot viewport",run:menuSaveScreenshot},
+    {sep:1},
+    {t:"Nuova finestra",run:()=>menuOpenLink(location.href)},
+    {sep:1},
+    {head:"Workspace"},
+    {t:"Workspace successivo",run:()=>menuWorkspaceStep(1)},
+    {t:"Workspace precedente",run:()=>menuWorkspaceStep(-1)},
+    {sep:1},
+    {t:"Console di sistema",disabled:true,why:"una pagina web non ha la console di sistema di Blender"},
+    {t:"Barra di stato",disabled:true,why:"la barra di stato (pill di stato) \u00e8 sempre visibile"},
+  ],
+  help:[
+    {t:"Manuale Blender",run:()=>menuOpenLink("https://docs.blender.org/manual/en/latest/")},
+    {t:"Tutorial",run:()=>menuOpenLink("https://www.blender.org/support/tutorials/")},
+    {t:"Supporto",run:()=>menuOpenLink("https://www.blender.org/support/")},
+    {t:"Community",run:()=>menuOpenLink("https://www.blender.org/community/")},
+    {t:"Scorciatoie da tastiera",run:()=>menuOpenLink("https://docs.blender.org/manual/en/latest/interface/keymap/introduction.html")},
+    {t:"Segnala un bug",run:()=>menuOpenLink("https://projects.blender.org/blender/blender/issues")},
+    {sep:1},
+    {t:"Sito Blender",run:()=>menuOpenLink("https://www.blender.org")},
+    {t:"Development Fund",run:()=>menuOpenLink("https://fund.blender.org/")},
+    {t:"Blender Store",run:()=>menuOpenLink("https://store.blender.org/")},
+    {sep:1},
+    {t:"Informazioni (versione build)",run:menuAbout},
+  ],
+};
+
+const menuDrop=$("menumain");
+let menuOpenBtn=null;
+function closeMenu(){ menuDrop.classList.remove("on");
+  if(menuOpenBtn){ menuOpenBtn.setAttribute("aria-expanded","false"); menuOpenBtn=null; } }
+function openMenuFor(name, btn){
+  menuDrop.innerHTML="";
+  (MENUS[name]||[]).forEach(it=>{
+    if(it.sep){ const s=document.createElement("div"); s.className="msep"; menuDrop.append(s); return; }
+    if(it.head){ const h=document.createElement("div"); h.className="mhead"; h.textContent=it.head; menuDrop.append(h); return; }
+    const b=document.createElement("button"); b.type="button"; b.className="mi";
+    const l=document.createElement("span"); l.textContent=it.t; b.append(l);
+    if(it.k){ const k=document.createElement("span"); k.className="k"; k.textContent=it.k; b.append(k); }
+    if(it.disabled){ b.disabled=true; b.title=it.why||"non disponibile nella Web UI"; }
+    else{ b.onclick=()=>{ closeMenu(); try{ it.run(); }
+      catch(e){ setStatus("Errore nel menu: "+e.message,"err"); } }; }
+    menuDrop.append(b);
+  });
+  const r=btn.getBoundingClientRect();
+  menuDrop.style.top=(r.bottom+4)+"px"; menuDrop.style.left=r.left+"px";
+  menuDrop.classList.add("on");
+  const left=Math.max(4, Math.min(r.left, innerWidth-menuDrop.getBoundingClientRect().width-6));
+  menuDrop.style.left=left+"px";
+  menuOpenBtn=btn; btn.setAttribute("aria-expanded","true");
+}
+document.querySelectorAll(".menu[data-menu]").forEach(btn=>{
+  btn.onclick=(e)=>{ e.stopPropagation();
+    if(menuOpenBtn===btn){ closeMenu(); return; }
+    openMenuFor(btn.dataset.menu, btn); }; });
+document.addEventListener("click",(e)=>{ if(!menuDrop.contains(e.target)) closeMenu(); });
+document.addEventListener("keydown",(e)=>{ if(e.key==="Escape") closeMenu(); });
 document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>{
   document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.remove("on")); w.classList.add("on"); });
 

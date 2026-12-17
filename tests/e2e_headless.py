@@ -336,13 +336,14 @@ async def main():
           const r=rows.find(x=>x.textContent.includes('Fuselage')); if(r) r.click(); })()""")
         await asyncio.sleep(0.5)
         sel = await c.eval("window.__bwui ? (window.__selectedName || null) : null")
-        # eye toggle on Shelf via its eye button. The Outliner DOM is rebuilt
-        # on every state refresh, so a click can land on a detached node:
-        # re-find the button and retry once if the count does not change.
+        # eye toggle on the FIRST mesh row. The old code hard-coded the name
+        # "Shelf", which no longer exists in examples/osprey.blend (134
+        # objects, verified 2026-12-18): the click found no row and this
+        # check failed for scene drift, not for a UI bug.
         async def eye_toggle_until(target_pred, tries=2):
             for _ in range(tries):
                 await c.eval("""(() => { const rows=[...document.querySelectorAll('#outliner .obj')];
-                  const r=rows.find(x=>x.textContent.trim().startsWith('Shelf'));
+                  const r=rows.find(x=>{ const t=x.querySelector('.t'); return t && t.textContent==='MESH'; });
                   const b=r && r.querySelector('button'); if(b) b.click(); })()""")
                 if await c.wait_for(target_pred, timeout=25):
                     return True
@@ -541,12 +542,46 @@ async def main():
                 "document.querySelector('#sidepanel').getBoundingClientRect().left >= innerWidth - 1",
                 timeout=timeout)
 
-        # 12a (desktop): top menu labels must answer with feedback
-        menu_ok = await c.eval("""(() => { const el = [...document.querySelectorAll('.menu')]
-          .find(x => x.textContent === 'File'); if (!el || typeof el.onclick !== 'function')
-          return false; el.click();
-          return document.querySelector('#statuspill').textContent.includes('Menu File'); })()""")
-        report("12a desktop menu labels give feedback", bool(menu_ok))
+        # 12a (desktop): every top-bar menu opens a real dropdown; disabled
+        # entries must carry an honest reason in their tooltip (nothing
+        # pretends to do what the headless backend cannot do).
+        menus = await c.eval("""(async () => {
+          const out = {};
+          for (const name of ['File','Edit','Render','Window','Help']) {
+            const btn = [...document.querySelectorAll('.menu[data-menu]')]
+              .find(x => x.textContent === name);
+            if (!btn) { out[name] = 'missing'; continue; }
+            btn.click();
+            await new Promise(r => setTimeout(r, 60));
+            const drop = document.querySelector('#menumain');
+            const items = [...drop.querySelectorAll('button.mi')];
+            const dis = items.filter(b => b.disabled);
+            out[name] = { on: drop.classList.contains('on'), n: items.length,
+              dis: dis.length, why: dis.every(b => (b.title || '').length > 8) };
+            document.body.click();
+            await new Promise(r => setTimeout(r, 40));
+          }
+          return out; })()""", await_promise=True)
+        menu_ok = bool(menus) and len(menus) == 5 and all(
+            isinstance(v, dict) and v["on"] and v["n"] > 0 and v["why"]
+            for v in menus.values())
+        report("12a desktop menus open, real items + honest disabled reasons",
+               menu_ok, str(menus))
+
+        # 12b (desktop): a menu entry really runs the SAME backend handler as
+        # the matching UI button (Edit > Seleziona tutto -> select_all op).
+        await c.eval("""(() => { const b = [...document.querySelectorAll('.menu[data-menu]')]
+          .find(x => x.textContent === 'Edit'); if (b) b.click(); })()""")
+        await asyncio.sleep(0.3)
+        await c.shot("12_menu_edit")
+        picked = await c.eval("""(() => { const it = [...document.querySelectorAll('#menumain button.mi')]
+          .find(b => b.textContent.startsWith('Seleziona tutto'));
+          if (!it || it.disabled) return false; it.click(); return true; })()""")
+        ran = await c.wait_for(
+            "document.querySelector('#statuspill').textContent.startsWith('OK')", timeout=60)
+        report("12b desktop menu action runs (Edit > Seleziona tutto)",
+               bool(picked and ran), f"picked={picked} status_ok={ran}")
+        await api("show_all", {})
 
         # back to mobile for the tap tests
         await c.send("Emulation.setDeviceMetricsOverride", width=412, height=915,
@@ -555,7 +590,7 @@ async def main():
         await c.wait_for("window.__bwui && window.__bwui.meshCount > 50", timeout=150)
         await asyncio.sleep(2)
 
-        # 12b drawer: panehead controls hittable (not covered by header),
+        # 12c drawer: panehead controls hittable (not covered by header),
         # selall answers, close button really closes
         ok_open = await tap_el("#paneltoggle") and await drawer_settled(True)
         hit_sel = await c.eval("""(() => { const el = document.querySelector('#selall');
@@ -567,11 +602,11 @@ async def main():
             "document.querySelector('#statuspill').textContent.startsWith('OK')", timeout=60)
         sel_status = await c.eval("document.querySelector('#statuspill').textContent")
         ok_close = await tap_el("#drawertoggle") and await drawer_settled(False)
-        report("12b drawer panehead hittable + selall + close (real taps)",
+        report("12c drawer panehead hittable + selall + close (real taps)",
                bool(ok_open and hit_sel and sel_status.startswith("OK") and ok_close),
                f"open={ok_open} selall_hit={hit_sel} status={sel_status!r} close={ok_close}")
 
-        # 12c isolate (quick bar, drawer closed) -> hidden bar -> with the
+        # 12d isolate (quick bar, drawer closed) -> hidden bar -> with the
         # drawer OPEN its Mostra tutto button must stay tappable (z-order)
         await c.eval("""(() => { const rows = [...document.querySelectorAll('#outliner .obj')];
           if (rows[0]) rows[0].click(); })()""")
@@ -585,12 +620,12 @@ async def main():
         shown = await c.wait_for(
             "![...document.querySelectorAll('#outliner .obj')].some(x => x.classList.contains('hiddenobj'))",
             timeout=60)
-        report("12c isolate + hiddenbar Mostra tutto (drawer open)",
+        report("12d isolate + hiddenbar Mostra tutto (drawer open)",
                bool(bar_on and shown), f"bar_on={bar_on} all_shown={shown}")
         await tap_el("#drawertoggle")
         await drawer_settled(False)
 
-        # 12d render view toggle via real taps; if the image cannot load
+        # 12e render view toggle via real taps; if the image cannot load
         # the UI must fall back to the 3D view instead of a broken panel
         await tap_el("#showrender")
         await asyncio.sleep(2.5)
@@ -601,7 +636,7 @@ async def main():
             await tap_el("#show3d")
             await asyncio.sleep(0.8)
             disp = await c.eval("document.querySelector('#renderimg').style.display")
-        report("12d showrender/show3d toggle (real taps)", bool(guard_ok and disp == "none"),
+        report("12e showrender/show3d toggle (real taps)", bool(guard_ok and disp == "none"),
                f"display={disp} naturalWidth={nw}")
         await api("show_all", {})
 

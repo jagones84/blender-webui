@@ -69,6 +69,12 @@ per le voci Fase B, end-to-end in headless a 363×800 il 2026-12-17
 | UV Editing | ❌ editor 2D interattivo non riprodotto |
 | Altri modificatori (Boolean, Remesh, ...) | ⚠️ non esposti in v1.0: Boolean richiede un oggetto target (la UI dei modificatori non ha un selettore oggetti); Remesh/altri aggiungibili con lo stesso meccanismo add/apply/remove. Decimate è stato aggiunto in Fase B (v. sopra) |
 | Local View per-collezione / collezioni annidate | ⚠️ l'isolamento è sull'intera scena; l'Outliner è piatto (niente gerarchia collezioni) |
+| Barra menu ▸ **File** (2026-12-18): dropdown reale con le voci di Blender (riferimento: Manual ▸ Interface ▸ Window System ▸ Topbar) — Apri scena (stesso handler del pulsante), Salva, Salva copia, Importa file, Scarica viewport .glb, Scarica scena .blend eseguono la STESSA azione del controllo corrispondente; Nuovo / Apri recente / Revert / Recupera / Salva con nome / Salva incrementale / Esci sono **disabilitate con il motivo nel tooltip**, non finte | ✅ fatto |
+| Barra menu ▸ **Edit**: Annulla / Ripeti (stessi pulsanti undo/redo), Rinomina oggetto attivo (apre i pannelli e porta il cursore sul campo Rinomina), Selezione — Seleziona tutto / Deseleziona tutto / Inverti (le stesse op `select_all` dei pulsanti Outliner, da Object ▸ Select); Cronologia annulla / Rinomina multipla / Blocca modalità oggetto / Preferenze disabilitate col motivo | ✅ fatto |
+| Barra menu ▸ **Render**: Render immagine (stesso pulsante Render), Viste rapide Frontale/Sopra/Laterale/Prospettiva (gli stessi snapshot PNG), Mostra ultimo render, Torna alla vista 3D; Render animazione / Render audio / Blocca interfaccia disabilitate col motivo (il render headless è del frame corrente) | ✅ fatto |
+| Barra menu ▸ **Window**: Mostra/nascondi pannelli, Pannello Sezione, Legenda gesti, Vista 3D, Ultimo render, Schermo intero (fullscreen del browser), Salva screenshot viewport (PNG dal canvas three.js), Nuova finestra (nuova scheda), Workspace successivo/precedente (cicla le tab workspace); Console di sistema / Barra di stato disabilitate col motivo | ✅ fatto |
+| Barra menu ▸ **Help**: Manuale, Tutorial, Supporto, Community, Scorciatoie da tastiera, Segnala un bug, Sito Blender, Development Fund, Blender Store (link ufficiali in nuova scheda) + Informazioni (versione headless e build della Web UI da `/api/build`) | ✅ fatto |
+| Barra menu ▸ verifica (2026-12-18, suite headless): **12a** ogni menu apre un dropdown con voci reali e ogni voce disabilitata ha un motivo nel tooltip; **12b** Edit ▸ Seleziona tutto esegue l'op `select_all` (stessa del pulsante Outliner) e risponde `OK`. Nella stessa tornata è stato riparato il test **4a** (occhio Outliner): puntava al nome fisso `Shelf`, assente in `examples/osprey.blend` (134 oggetti) — ora usa la prima riga MESH | ✅ fatto |
 
 ## Limiti onesti
 
@@ -85,8 +91,12 @@ per le voci Fase B, end-to-end in headless a 363×800 il 2026-12-17
   (controlli Sezione nel pannello aperto dal pulsante nel rail sinistro):
   non modificano il .blend e non compaiono nel render (per un taglio o una
   trasparenza permanenti servono le op di scena/materiale esistenti).
-- Le tab workspace e i menu testuali ricreano l'aspetto dell'editor ma
-  non cambiano modalità: le funzioni sono quelle della matrice.
+- Le tab workspace ricreano l'aspetto dell'editor ma non cambiano
+  modalità: le funzioni sono quelle della matrice. I menu della barra
+  (File / Edit / Render / Window / Help) sono dropdown reali: le voci
+  riproducibili eseguono la stessa azione dei pulsanti dell'interfaccia,
+  le altre sono disabilitate col motivo nel tooltip (nessun pulsante
+  finto).
 - Scene senza camera/luci: per il render ne vengono aggiunte di servizio
   (`WebUI_Camera`/`WebUI_Sun`).
 - Solo tailnet (Tailscale Serve), nessun accesso pubblico.
