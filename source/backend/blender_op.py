@@ -54,6 +54,8 @@ def state_dump():
             "material": material_props(o),
             "hide_viewport": bool(o.hide_viewport),
             "hide_render": bool(o.hide_render),
+            "selected": bool(o.select_get()),
+            "lens": (round(o.data.lens, 1) if o.type == "CAMERA" else None),
             "modifiers": [{"name": md.name, "type": md.type}
                           for md in getattr(o, "modifiers", [])],
         })
@@ -85,6 +87,15 @@ def select_only(name):
 
 
 def export_glb(path):
+    # Preserve the selection across the export: exporting needs a clean
+    # deselect first, but the selection is scene state (the web Outliner
+    # shows it and select_all ops persist it in the file). Without this,
+    # state_dump after any mutating op would report everything deselected
+    # (bug found in the 2026-12-17 audit, together with select_all not
+    # persisting: see the select_all branch).
+    _sel = [o.name for o in bpy.context.scene.objects if o.select_get()]
+    _act = bpy.context.view_layer.objects.active
+    _act = _act.name if _act else None
     bpy.ops.object.select_all(action="DESELECT")
     # use_visible: objects hidden in the viewport (eye off / isolated away)
     # are excluded from the web viewport model, coherent with the scene.
@@ -109,6 +120,12 @@ def export_glb(path):
     bpy.ops.export_scene.gltf(filepath=tmp_path, export_format="GLB",
                               use_visible=any_visible)
     os.replace(tmp_path, path)
+    for _name in _sel:
+        _o = bpy.data.objects.get(_name)
+        if _o is not None:
+            _o.select_set(True)
+    if _act and bpy.data.objects.get(_act) is not None:
+        bpy.context.view_layer.objects.active = bpy.data.objects[_act]
 
 
 # -------------------------------------------------------------- materials ---
@@ -351,6 +368,9 @@ def add_modifier(obj, p):
             md.thickness = float(mp["thickness"])
         if "offset" in mp:
             md.offset = float(mp["offset"])
+    elif mtype == "DECIMATE":
+        if "ratio" in mp:
+            md.ratio = max(0.0, min(1.0, float(mp["ratio"])))
     return md.name
 
 
@@ -444,6 +464,12 @@ def main():
             if action not in ("SELECT", "DESELECT", "INVERT"):
                 raise ValueError("bad select action: %s" % action)
             bpy.ops.object.select_all(action=action)
+            # La selezione deve persistere nel working.blend: ogni job bpy
+            # riparte dal file, senza changed=True l'effetto svanirebbe al
+            # job successivo (bug trovato nell'audit 2026-12-17: Inverti
+            # sembrava non fare nulla perche' ripartiva dalla selezione
+            # vecchia salvata nel file).
+            changed = True
         elif op == "transform":
             obj = select_only(p["name"])
             if "location" in p:

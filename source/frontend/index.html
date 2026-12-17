@@ -169,6 +169,7 @@ if("serviceWorker" in navigator){
        text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
   .obj:hover{background:#4a4d4f}
   .obj.sel{background:var(--acc);color:#fff}
+  .obj.bsel{box-shadow:inset 3px 0 0 var(--acc2);background:rgba(90,143,214,.16)}
   .obj .nm{overflow:hidden;text-overflow:ellipsis}
   .obj .t{color:var(--dim);font-size:11px}
   .obj.sel .t{color:#dbe7f5}
@@ -280,6 +281,7 @@ if("serviceWorker" in navigator){
     <img id="renderimg" alt="Ultimo render / snapshot">
     <div class="quick">
       <button class="iconbtn" id="fitbtn" title="Zoom to fit — ricentra sul modello"></button>
+      <button class="iconbtn" id="fitselbtn" title="Inquadra la selezione"></button>
       <button class="iconbtn" id="resetbtn" title="Reset vista"></button>
       <button class="iconbtn" id="isolatebtn" title="Isola selezionato"></button>
       <button class="iconbtn" id="showallbtn" title="Mostra tutto"></button>
@@ -321,7 +323,7 @@ if("serviceWorker" in navigator){
   <aside id="sidepanel">
     <div class="panehead"><span>Outliner</span> <span style="color:var(--dim);font-weight:400" id="objcount"></span>
       <span style="margin-left:auto;font-weight:400;display:flex;gap:6px">
-        <button id="selall">Tutti</button> <button id="selnone">Nessuno</button>
+        <button id="selall">Tutti</button> <button id="selnone">Nessuno</button> <button id="selinvert">Inverti</button>
       </span>
       <button class="iconbtn" id="drawertoggle" title="Chiudi pannelli"></button>
     </div>
@@ -341,6 +343,22 @@ if("serviceWorker" in navigator){
         </select>
         <input type="color" id="bgcolor" value="#404040" title="Colore sfondo viewport">
       </div>
+      <div class="row"><span class="lbl">Shading</span>
+        <select id="shading">
+          <option value="material">Materiale</option>
+          <option value="solid">Solido</option>
+          <option value="wireframe">Wireframe</option>
+        </select>
+        <label style="width:auto;color:var(--dim)"><input type="checkbox" id="axeschk"> Assi XYZ</label>
+      </div>
+      <div class="btnrow">
+        <span class="lbl" style="color:var(--dim)">Vista:</span>
+        <button class="vview" data-v="0">Prospettiva</button>
+        <button class="vview" data-v="1">Frontale</button>
+        <button class="vview" data-v="2">Laterale</button>
+        <button class="vview" data-v="3">Sopra</button>
+        <button id="cameraview">Da camera</button>
+      </div>
       <div class="row">
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="groundchk"> Piano/Griglia</label>
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="rotchk"> Auto-rotate</label>
@@ -351,7 +369,15 @@ if("serviceWorker" in navigator){
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="ghostchk"> Trasparenza (ghost) sul selezionato</label></div>
       <div class="row"><span class="lbl">Opacità</span><input type="range" id="ghostalpha" min="0.05" max="0.9" step="0.05" value="0.25"><span id="ghostalphav">0.25</span></div>
       <div class="row" style="color:var(--dim)"><span>Trasparenza: solo anteprima viewport, non modifica il file .blend né il render. I controlli della Sezione (slice) stanno nel pannello a sinistra, pulsante nel rail.</span></div>
+      <div class="row"><span class="lbl">Esplosa</span><input type="range" id="explode" min="0" max="1" step="0.01" value="0"><span id="explodev">0%</span></div>
+      <div class="row" style="color:var(--dim)"><span>Vista esplosa: allontana le parti di primo livello dal centro del modello. Solo anteprima viewport: non modifica il .blend; si azzera da sola se trascini un oggetto col gizmo.</span></div>
 
+      <div id="animblock" style="display:none">
+      <h4>Animazione</h4>
+      <div class="row"><span class="lbl">Tempo</span><input type="range" id="animscrub" min="0" max="1" step="0.005" value="0"><span id="animtime">0.0s</span></div>
+      <div class="row" style="color:var(--dim)"><span id="animclips"></span></div>
+      <div class="row" style="color:var(--dim)"><span>Trascina per andare a un punto preciso dell'animazione (mette in pausa); il Play/Pausa è nella barra in basso.</span></div>
+      </div>
       <h4>Oggetto — <span id="selname">nessun oggetto</span></h4>
       <div class="row"><input type="text" id="newname" placeholder="nuovo nome"><button id="rename">Rinomina</button></div>
       <div class="btnrow">
@@ -396,6 +422,7 @@ if("serviceWorker" in navigator){
           <option value="MIRROR">Mirror</option>
           <option value="ARRAY">Array</option>
           <option value="SOLIDIFY">Solidify</option>
+          <option value="DECIMATE">Decimate</option>
         </select>
         <button id="addmod" class="primary">＋ Aggiungi</button>
       </div>
@@ -630,7 +657,7 @@ $("sectionclose").onclick=()=>{ $("sectionpanel").classList.remove("on");
   const sb=$("sectionbtn"); if(sb){ sb.classList.remove("on"); sb.setAttribute("aria-pressed","false"); } };
 $("gesturebtn").onclick=()=>$("gesturehelp").classList.toggle("gone");
 $("gestureclose").onclick=()=>$("gesturehelp").classList.add("gone");
-setIcon($("fitbtn"),"fit"); setIcon($("resetbtn"),"reset"); setIcon($("isolatebtn"),"isolate");
+setIcon($("fitbtn"),"fit"); setIcon($("resetbtn"),"reset"); setIcon($("fitselbtn"),"cursor"); setIcon($("isolatebtn"),"isolate");
 setIcon($("showallbtn"),"eye"); setIcon($("showrender"),"image"); setIcon($("show3d"),"box");
 setIcon($("renderbtn"),"camera"); setIcon($("openscene"),"open"); setIcon($("uploadbtn"),"upload");
 $("savebtn").innerHTML=icon("save")+"<span>Salva</span>";
@@ -725,7 +752,7 @@ let tcDirty=false;
 let tcOnClip=false, clipTcMode="combined", clipAnchorRef=null;
 tc.addEventListener("dragging-changed",e=>{
   controls.enabled=!e.value&&!tcR.dragging;
-  if(e.value){ desiredTarget=null; tcR.enabled=false; }   // niente retarget dell'orbita durante il drag; l'altro gizmo non parte sullo stesso pointerdown
+  if(e.value){ desiredTarget=null; tcR.enabled=false; if(explodeFactor>0) setExplode(0); }   // niente retarget dell'orbita durante il drag; l'altro gizmo non parte sullo stesso pointerdown
   else if(tcOnClip) tcR.enabled=true;
 });
 tcR.addEventListener("dragging-changed",e=>{
@@ -856,6 +883,9 @@ function fitView(){
   const box=subjectBox()||full;
   const center=box.getCenter(new THREE.Vector3());
   const sphere=box.getBoundingSphere(new THREE.Sphere());
+  camera3.up.set(0,1,0);
+  if(camera3.fov!==45){ camera3.fov=45; camera3.updateProjectionMatrix(); }
+  axesHelper.scale.setScalar(Math.max(1,sphere.radius));
   desiredTarget=null;
   controls.target.copy(center);          // target iniziale = centro reale del modello
   /* three.js is Y-up: camera from front-left-ABOVE the subject.
@@ -935,6 +965,9 @@ async function loadGLB(fit=false){
     syncVisibility();
     refreshGhost();
     refreshClipping();
+    applyShading();
+    computeExplode();
+    syncAnimUI();
 
     if(fit) fitView(); else updateSelBox();
     maybeSelfTest();
@@ -1438,6 +1471,164 @@ renderer.domElement.addEventListener("pointerdown",e=>{
   focusClipGizmo();
 });
 
+/* ------------------------------------------- Fase B (audit finale
+   2026-12-17): shading viewport, assi, viste dirette e da camera, vista
+   esplosa, scrub animazione. Riferimenti: Viewport Shading/Overlays e
+   viste numpad di Blender, Exploded View di KISTERS 3DViewStation.
+   Tutto SOLO anteprima viewport: il .blend non viene toccato. */
+const axesHelper=new THREE.AxesHelper(1);
+axesHelper.visible=false; axesHelper.name="__bwui_axes"; scene3.add(axesHelper);
+$("axeschk").onchange=()=>{ axesHelper.visible=$("axeschk").checked; };
+/* shading: "material" = materiali del GLB; "solid" = un unico materiale
+   piatto condiviso (gli originali restano in userData.__shadeOrig e
+   vengono ripristinati); "wireframe" = flag wireframe sui materiali. */
+let shadingMode="material";
+const solidMat=new THREE.MeshStandardMaterial({color:0xbdbdbd,roughness:0.9,metalness:0});
+function applyShading(){
+  if(!model) return;
+  model.traverse(n=>{
+    if(!n.isMesh) return;
+    if(shadingMode==="solid"){
+      if(!n.userData.__shadeOrig) n.userData.__shadeOrig=n.material;
+      n.material=solidMat;
+    }else{
+      if(n.userData.__shadeOrig){ n.material=n.userData.__shadeOrig; delete n.userData.__shadeOrig; }
+      ghostMats(n).forEach(m=>{ if(m.wireframe!==(shadingMode==="wireframe")){ m.wireframe=(shadingMode==="wireframe"); m.needsUpdate=true; } });
+    }
+  });
+  refreshClipping();
+}
+$("shading").onchange=()=>{
+  if(ghostName){ $("ghostchk").checked=false; $("ghostchk").onchange(); }
+  shadingMode=$("shading").value;
+  applyShading();
+  setStatus("Shading viewport: "+$("shading").selectedOptions[0].textContent+" (solo anteprima)","ok");
+};
+/* vista esplosa: i nodi di primo livello del modello si allontanano dal
+   centro in proporzione alla loro distanza (offset = direzione x
+   fattore). Posizioni originali conservate in explodeOrig. */
+let explodeFactor=0; const explodeOrig=new Map();
+/* Le "parti" da esplodere sono i figli della radice delle parti: se il
+   modello ha un unico figlio non-mesh (es. l'EMPTY radice "AIRCRAFT"
+   dell'Osprey) si scende in esso, altrimenti i figli diretti del
+   modello. Senza questa discesa l'esplosa sposterebbe l'intero modello
+   come un blocco unico (bug trovato nella verifica 2026-12-17). */
+function explodeRoot(){
+  let n=model;
+  while(n && n.children.length===1 && !n.children[0].isMesh) n=n.children[0];
+  return n;
+}
+function computeExplode(){
+  explodeOrig.clear(); explodeFactor=0;
+  const sl=$("explode"); if(sl){ sl.value=0; $("explodev").textContent="0%"; }
+  if(!model) return;
+  const mb=modelCenter(); if(!mb) return;
+  const center=mb.getCenter(new THREE.Vector3());
+  const root=explodeRoot(); if(!root) return;
+  root.children.forEach(ch=>{
+    if(!ch.name||nodeByName[ch.name]!==ch) return;
+    const b=new THREE.Box3().setFromObject(ch); if(b.isEmpty()) return;
+    const c=b.getCenter(new THREE.Vector3());
+    explodeOrig.set(ch,{pos:ch.position.clone(),dir:c.sub(center)});
+  });
+}
+function setExplode(f){
+  explodeFactor=f;
+  explodeOrig.forEach((rec,node)=>{
+    /* dir e' in spazio mondo; la position del nodo e' locale al parent:
+       converto l'offset con rotazione/scala inverse del parent. */
+    const off=rec.dir.clone().multiplyScalar(f);
+    const parent=node.parent;
+    if(parent){
+      const pq=new THREE.Quaternion(); parent.getWorldQuaternion(pq).invert();
+      const ps=new THREE.Vector3(); parent.getWorldScale(ps);
+      off.applyQuaternion(pq);
+      if(ps.x) off.x/=ps.x; if(ps.y) off.y/=ps.y; if(ps.z) off.z/=ps.z;
+    }
+    node.position.copy(rec.pos).add(off);
+  });
+  const sl=$("explode"); if(sl&&+sl.value!==f) sl.value=f;
+  $("explodev").textContent=Math.round(f*100)+"%";
+  if(selBox) selBox.update();
+}
+$("explode").oninput=()=>{ setExplode(+$("explode").value); };
+/* inquadra la selezione: stessa matematica di fitView ma sulla bbox del
+   nodo selezionato, conservando la direzione di vista corrente */
+function fitSelection(){
+  const n=selected?nodeByName[selected]:null;
+  if(!n){ setStatus("Inquadra selezione: prima seleziona un oggetto (Outliner o tap sul modello)","err"); return; }
+  const box=new THREE.Box3().setFromObject(n);
+  if(box.isEmpty()){ setStatus("Inquadra selezione: l'oggetto non ha geometria visibile","err"); return; }
+  const center=box.getCenter(new THREE.Vector3());
+  const sphere=box.getBoundingSphere(new THREE.Sphere());
+  const dir=camera3.position.clone().sub(controls.target).normalize();
+  const vFov=camera3.fov*Math.PI/180, hFov=2*Math.atan(Math.tan(vFov/2)*camera3.aspect);
+  const dist=Math.max(0.05,sphere.radius*1.05/Math.sin(Math.min(vFov,hFov)/2));
+  desiredTarget=null;
+  controls.target.copy(center);
+  camera3.position.copy(center).addScaledVector(dir,dist);
+  setStatus("Inquadrato: "+selected,"ok");
+}
+$("fitselbtn").onclick=fitSelection;
+/* viste rapide dirette: stesse viste di timeline prev/next, un tocco */
+document.querySelectorAll(".vview").forEach(b=>b.onclick=()=>applyView(+b.dataset.v));
+/* vista dalla camera di scena: posizione/orientamento dal transform
+   Blender della camera (stato backend), FOV dal suo lens (sensore 36mm,
+   fit orizzontale come Blender con risoluzione landscape). Il render
+   vero dalla camera resta il pulsante Render. */
+function cameraView(){
+  const o=(lastState&&lastState.objects||[]).find(x=>x.type==="CAMERA");
+  if(!o){ setStatus("Vista camera: nessuna camera in questa scena","err"); return; }
+  const pos=new THREE.Vector3(o.location[0],-o.location[2],o.location[1]);
+  const qb=new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    THREE.MathUtils.degToRad(o.rotation[0]),THREE.MathUtils.degToRad(o.rotation[1]),
+    THREE.MathUtils.degToRad(o.rotation[2]),"ZYX"));
+  const q=QC.clone().multiply(qb).multiply(QC.clone().invert());
+  camera3.up.copy(new THREE.Vector3(0,1,0).applyQuaternion(q));
+  camera3.position.copy(pos);
+  const fwd=new THREE.Vector3(0,0,-1).applyQuaternion(q);
+  const mb=modelCenter(); const ctr=mb?mb.getCenter(new THREE.Vector3()):new THREE.Vector3();
+  controls.target.copy(pos).addScaledVector(fwd,Math.max(1,pos.distanceTo(ctr)));
+  desiredTarget=null;
+  if(o.lens){ const hfov=2*Math.atan(18/o.lens);
+    camera3.fov=THREE.MathUtils.radToDeg(2*Math.atan(Math.tan(hfov/2)/camera3.aspect));
+    camera3.updateProjectionMatrix(); }
+  setStatus("Vista dalla camera \""+o.name+"\""+(o.lens?(" · lens "+o.lens+"mm"):""),"ok");
+}
+$("cameraview").onclick=cameraView;
+/* animazione: il blocco Properties compare solo se la scena ha clip;
+   lo scrub imposta il tempo assoluto del mixer e mette in pausa */
+function animDuration(){ let d=0; animActions.forEach(a=>{ d=Math.max(d,a.getClip().duration); }); return d; }
+function syncAnimUI(){
+  const has=!!animAction;
+  $("animblock").style.display=has?"block":"none";
+  if(has) $("animclips").textContent=animActions.length+" clip: "+(window.__bwuiClipNames||[]).join(", ");
+}
+$("animscrub").oninput=()=>{
+  if(!animMixer||!animAction) return;
+  if(animPlaying){ animPlaying=false; animActions.forEach(a=>a.paused=true);
+    $("tlplay").classList.remove("on"); setPlayUI("play","Play"); }
+  const d=animDuration(); if(!d) return;
+  const t=+$("animscrub").value*d;
+  /* Le azioni vanno attivate (play) perché il mixer le applichi: al
+     load sono solo create via clipAction, le avvia il Play. E vanno
+     tenute NON in pausa durante setTime: in three r160 un'azione in
+     pausa ha timeScale effettivo 0 (_updateTimeScale), quindi setTime
+     non la muove. Sequenza: play senza pausa -> setTime posa la scena
+     -> pausa (la posa resta, il loop non aggiorna da fermo). */
+  animActions.forEach(a=>{ a.enabled=true; a.paused=false; a.play(); });
+  animMixer.setTime(t);
+  animActions.forEach(a=>{ a.paused=true; });
+  $("animtime").textContent=t.toFixed(1)+"s / "+d.toFixed(1)+"s";
+};
+setInterval(()=>{
+  if(!animAction||!animPlaying) return;
+  const d=animDuration(); if(!d) return;
+  const tt=((animAction.time%d)+d)%d;
+  $("animscrub").value=tt/d;
+  $("animtime").textContent=tt.toFixed(1)+"s / "+d.toFixed(1)+"s";
+},300);
+
 /* ------------------------------------------- timeline: viste + rotazione --
    I tre pulsanti della timeline fanno cose vere:
    prev/next: cicla la camera tra le viste rapide (Prospettiva, Frontale,
@@ -1455,6 +1646,8 @@ function applyView(idx){
   bwuiViewIdx=((idx%BWUI_VIEWS.length)+BWUI_VIEWS.length)%BWUI_VIEWS.length;
   const dir=BWUI_VIEWS[bwuiViewIdx][1].clone().normalize();
   const dist=camera3.position.distanceTo(controls.target);
+  camera3.up.set(0,1,0);
+  if(camera3.fov!==45){ camera3.fov=45; camera3.updateProjectionMatrix(); }
   desiredTarget=null;
   camera3.position.copy(controls.target).addScaledVector(dir,dist);
   $("tllabel").textContent="Vista: "+BWUI_VIEWS[bwuiViewIdx][0];
@@ -1860,7 +2053,11 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get clipTcOn(){return tcOnClip;}, get clipTcMode(){return clipTcMode;},
   get clipArrowVisible(){return clipArrow.visible;},
   get groundVisible(){return groundGroup.visible;},
-  get clipNames(){return window.__bwuiClipNames||[];}};
+  get clipNames(){return window.__bwuiClipNames||[];},
+  get explodeFactor(){return explodeFactor;},
+  get shading(){return shadingMode;},
+  get axesOn(){return axesHelper.visible;},
+  get animDur(){return animDuration();}};
 
 
 /* ------------------------------------------------------ Foto -> Modello --
@@ -1960,7 +2157,7 @@ function applyState(j, keepViewport=false){
     if(outFilter && o.name.toLowerCase().indexOf(outFilter)<0) return;
     shownRows++;
     const d=document.createElement("div");
-    d.className="obj"+(o.name===selected?" sel":"")+(o.hide_viewport?" hiddenobj":"");
+    d.className="obj"+(o.name===selected?" sel":"")+((o.selected&&o.name!==selected)?" bsel":"")+(o.hide_viewport?" hiddenobj":"");
     const nm=document.createElement("span"); nm.className="nm"; nm.textContent=o.name;
     const t=document.createElement("span"); t.className="t"; t.textContent=o.type;
     const eye=document.createElement("button"); eye.className="eye";
@@ -2072,6 +2269,8 @@ $("shadeflat").onclick=async()=>{ if(selected) afterMutation(await api("shade",{
 $("origingeo").onclick=async()=>{ if(selected) afterMutation(await api("origin_to_geometry",{name:selected})); };
 $("selall").onclick=async()=>{ applyState(await api("select_all",{action:"SELECT"}),true); };
 $("selnone").onclick=async()=>{ applyState(await api("select_all",{action:"DESELECT"}),true); };
+$("selinvert").onclick=async()=>{ applyState(await api("select_all",{action:"INVERT"}),true);
+  setStatus("Selezione Blender invertita — gli oggetti selezionati in Blender hanno la barra azzurra nell'Outliner","ok"); };
 async function doIsolate(){ if(!selected) return;
   afterMutation(await api("isolate",{name:selected})); }
 $("isolatebtn").onclick=doIsolate; $("isolate2").onclick=doIsolate;
@@ -2079,7 +2278,7 @@ $("showallbtn").onclick=async()=>{ try{ afterMutation(await api("show_all",{}));
 $("hiddenbarbtn").onclick=async()=>{ try{ afterMutation(await api("show_all",{}),true); }catch(e){} };
 
 const MODPARAMS={BEVEL:["Width","Segments"],SUBSURF:["Levels",""],
-  MIRROR:["",""],ARRAY:["Count",""],SOLIDIFY:["Thickness","Offset"]};
+  MIRROR:["",""],ARRAY:["Count",""],SOLIDIFY:["Thickness","Offset"],DECIMATE:["Ratio",""]};
 function modParamUI(){
   const t=$("modtype").value, [l1,l2]=MODPARAMS[t];
   $("mp1lbl").textContent=l1||"—"; $("mp2lbl").textContent=l2||"—";
@@ -2090,6 +2289,7 @@ function modParamUI(){
   if(t==="SUBSURF"){$("mp1").value=2;}
   if(t==="ARRAY"){$("mp1").value=3;}
   if(t==="SOLIDIFY"){$("mp1").value=0.05;$("mp2").value=0;}
+  if(t==="DECIMATE"){$("mp1").value=0.5;}
 }
 $("modtype").onchange=modParamUI; modParamUI();
 $("addmod").onclick=async()=>{ if(!selected) return;
@@ -2099,6 +2299,7 @@ $("addmod").onclick=async()=>{ if(!selected) return;
   if(t==="MIRROR"){ params.axis=$("modaxis").value; }
   if(t==="ARRAY"){ params.count=+$("mp1").value; }
   if(t==="SOLIDIFY"){ params.thickness=+$("mp1").value; params.offset=+$("mp2").value; }
+  if(t==="DECIMATE"){ params.ratio=+$("mp1").value; }
   afterMutation(await api("add_modifier",{name:selected,mtype:t,params})); };
 
 ["malpha","mmetal","mrough"].forEach(id=>{
