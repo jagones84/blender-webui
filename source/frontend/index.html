@@ -584,6 +584,9 @@ let selected=null, busy=false, lastState=null;
 let lockInterface=false, lockObjectModes=false;
 /* Render ▸ Render Animation / View Animation: the last rendered sequence. */
 let animFrames=[], animFps=24, animIdx=0, animTimer=null;
+/* true once a still render/raster exists: the Rendering workspace must not
+   request /files/render.png before it exists (404 in the console). */
+let hasRender=false;
 /* Box di selezione nel viewport: SOLO su selezione esplicita da Outliner
    (fix 2026-12-17). Prima compariva gia' al caricamento intorno a TUTTO
    il modello (active di default del backend) e John lo confondeva col
@@ -2511,7 +2514,7 @@ function showImg(url){ $("renderimg").src=url+"?t="+Date.now();
   $("showrender").classList.add("on"); $("show3d").classList.remove("on"); }
 $("renderimg").onerror=()=>{ if($("renderimg").style.display==="block"){
   show3D(); setStatus("Nessun render da mostrare: avvia prima un Render","err"); } };
-function show3D(){ $("renderimg").style.display="none";
+function show3D(){ animStop(); $("renderimg").style.display="none";
   $("show3d").classList.add("on"); $("showrender").classList.remove("on"); }
 $("showrender").onclick=()=>showImg("/files/render.png");
 $("show3d").onclick=show3D;
@@ -2519,7 +2522,7 @@ async function doRender(){
   const j=await api("render",renderParams(),600000);
   $("renderinfo").textContent="Render: "+(j.engine||"")+" · "+(j.device_type||"")+
     " · "+((j.gpu_devices||[]).join(", "))+" · "+(j.resolution||[]).join("×");
-  showImg("/files/render.png"); }
+  hasRender=true; showImg("/files/render.png"); }
 $("renderbtn").onclick=doRender; $("renderbtn2").onclick=doRender;
 /* The snapshot action is a function so the Render menu can call it
    directly: the .snap buttons live in #props and setBusy() disables them,
@@ -2528,7 +2531,7 @@ $("renderbtn").onclick=doRender; $("renderbtn2").onclick=doRender;
 async function doSnapshot(view){
   const j=await api("snapshot",{...renderParams(),view},600000);
   $("renderinfo").textContent="Vista "+j.view+" · "+(j.engine||"")+" · "+(j.resolution||[]).join("×");
-  showImg("/files/snapshot.png"); }
+  hasRender=true; showImg("/files/snapshot.png"); }
 document.querySelectorAll(".snap").forEach(b=>b.onclick=()=>doSnapshot(b.dataset.v));
 
 async function doUndo(){ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} }
@@ -2704,6 +2707,7 @@ async function doRenderAnimation(){
       " · "+(j.resolution||[]).join("×")+" · frame "+range+" ("+j.count+" png)";
     setStatus("Render animazione: "+j.count+" frame ("+range+")"+
       (j.clamped?(" — limitato a "+j.max_frames+" frame"):""),"ok");
+    hasRender=true;
     applyWorkspace("rendering");
     animPlay();
   }catch(e){ /* api() ha gia' riportato l'errore nello status */ }
@@ -2728,7 +2732,8 @@ function animStop(keepBtn){
   if(animTimer){ clearInterval(animTimer); animTimer=null; }
   if(!keepBtn) $("animbtn").textContent="Play";
 }
-$("animbtn").onclick=()=>{ if(animTimer) animStop(); else animPlay(); };
+function animToggle(){ if(animTimer) animStop(); else animPlay(); }
+$("animbtn").onclick=animToggle;
 async function animLoadSaved(){
   try{
     const j=await (await fetch("/api/anim")).json();
@@ -2816,8 +2821,13 @@ function applyWorkspace(name){
   if(w.drawer===false && sp.classList.contains("open")) sp.classList.remove("open");
   if(name==="modeling"){ const p=$("props"); if(p&&p.scrollTo) p.scrollTo(0,0); }
   if(name==="shading"){ const m=$("mcolor"); if(m&&m.scrollIntoView) m.scrollIntoView({block:"center"}); }
-  if(w.render) showImg("/files/render.png");
-  setStatus("Workspace: "+name.charAt(0).toUpperCase()+name.slice(1),"ok");
+  let msg="Workspace: "+name.charAt(0).toUpperCase()+name.slice(1);
+  if(w.render){
+    if(animFrames.length) animShow();
+    else if(hasRender) showImg("/files/render.png");
+    else msg="Workspace: Rendering — nessun render ancora: usa Render ▸ Render immagine";
+  }
+  setStatus(msg,(w.render&&!animFrames.length&&!hasRender)?"":"ok");
 }
 document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>applyWorkspace(w.dataset.ws));
 
@@ -2869,7 +2879,7 @@ const MENUS={
     {t:"Prospettiva",run:()=>doSnapshot("persp")},
     {sep:1},
     {t:"Mostra ultimo render",k:"F11",run:()=>showImg("/files/render.png")},
-    {t:"Vista animazione",k:"Ctrl+F11",run:animPlay},
+    {t:"Vista animazione",k:"Ctrl+F11",run:animToggle},
     {t:"Torna alla vista 3D",run:show3D},
     {t:"Blocca interfaccia",toggle:()=>lockInterface,run:toggleLockInterface},
   ],
