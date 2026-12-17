@@ -928,12 +928,12 @@ renderer.domElement.addEventListener("pointerdown",e=>{
   if(tc.axis) return;                    // puntatore su una maniglia del gizmo
   const hit=pickPoint(e);
   if(!hit) return;                       // sfondo: il centro resta dov'e'
-  if(clipOn){                            // tap su piano/freccia sezione SOLO se sono DAVANTI al punto
-    const rc=renderer.domElement.getBoundingClientRect();   // del modello: allora e' del gizmo sezione.
+  if(clipOn){                            // tap sulle FRECCE della sezione (le maniglie vere del
+    const rc=renderer.domElement.getBoundingClientRect();   // gizmo sezione): il pivot non si tocca.
     const ndc=new THREE.Vector2(((e.clientX-rc.left)/rc.width)*2-1, -((e.clientY-rc.top)/rc.height)*2+1);
-    ray.setFromCamera(ndc,camera3);      // Se invece il modello e' davanti al piano (lato visibile),
-    const ch=ray.intersectObjects([clipHelper,clipArrow.cone,clipArrowBack.cone],false);  // il tap e' sul
-    if(ch.length && ch[0].distance<hit.distance) return;    // modello: il pivot si imposta comunque.
+    ray.setFromCamera(ndc,camera3);      // Il piano invece e' un velo semitrasparente che copre mezzo
+    const ch=ray.intersectObjects([clipArrow.cone,clipArrowBack.cone],false);  // schermo: un tap che
+    if(ch.length && ch[0].distance<hit.distance) return;    // colpisce il modello vale come tap sul modello.
   }
   const delta=hit.point.clone().sub(controls.target);
   if(delta.lengthSq()<1e-12) return;
