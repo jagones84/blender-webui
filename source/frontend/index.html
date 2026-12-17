@@ -890,9 +890,11 @@ function syncVisibility(){
   });
 }
 /* --------------------------------------- orbit around the touched point --
-   Al pointerdown un raycast trova il punto toccato sul modello: il target
-   di OrbitControls si sposta li' (transizione dolce via lerp nel loop),
-   cosi' il drag ruota attorno al punto sotto il dito, come in model-viewer. */
+   Al pointerdown (dito singolo, strumento select) un raycast trova il
+   punto toccato sul modello e il target di OrbitControls viene impostato
+   ESATTAMENTE li', in modo atomico: camera e target si spostano dello
+   stesso delta, la vista non salta, cambia solo il pivot. Durante il
+   drag il target non si muove piu': si ruota attorno al punto afferrato. */
 const ray=new THREE.Raycaster();
 let desiredTarget=null, downPos=null;
 function pickPoint(e){
@@ -913,11 +915,30 @@ renderer.domElement.addEventListener("pointerdown",e=>{
   if(tc.dragging) return;                    // il drag e' del gizmo, non dell'orbita
   if(activeTool==="annotate"||activeTool==="measure") return;  // niente retarget/select: il gesto e' dello strumento
   downPos=[e.clientX,e.clientY];
-  /* NIENTE retarget del target col dito singolo (requisito John
-     2026-12-17): un dito = SOLO rotazione attorno al target corrente,
-     il target NON si sposta/decentra. Prima il target scattava sul punto
-     toccato e l immagine si decentrava a ogni drag. Due dita =
-     DOLLY_PAN di OrbitControls (pan + pinch): li il target si muove. */
+  /* Centro di rotazione = punto toccato (chiarimento John 2026-12-17):
+     il tap sul modello imposta controls.target ESATTAMENTE sul punto del
+     raycast, qui al pointerdown, una sola volta; camera e target si
+     spostano dello stesso delta, quindi la vista NON salta — cambia solo
+     il pivot. Il drag a un dito che segue ruota attorno a quel centro e
+     il target non viene MAI ritoccato durante il trascinamento (niente
+     lerp, niente retarget in pointermove: era quello il decentramento).
+     Tap sullo sfondo = nessun hit = centro invariato. Due dita =
+     DOLLY_PAN di OrbitControls (pan + pinch): li' il target si muove. */
+  if(activeTool!=="select") return;
+  if(tc.axis) return;                    // puntatore su una maniglia del gizmo
+  if(clipOn){                            // tap su piano/freccia sezione: resta del suo gizmo
+    const rc=renderer.domElement.getBoundingClientRect();
+    const ndc=new THREE.Vector2(((e.clientX-rc.left)/rc.width)*2-1, -((e.clientY-rc.top)/rc.height)*2+1);
+    ray.setFromCamera(ndc,camera3);
+    if(ray.intersectObjects([clipHelper,clipArrow.cone,clipArrowBack.cone],false).length) return;
+  }
+  const hit=pickPoint(e);
+  if(!hit) return;                       // sfondo: il centro resta dov'e'
+  const delta=hit.point.clone().sub(controls.target);
+  if(delta.lengthSq()<1e-12) return;
+  camera3.position.add(delta);           // stesso delta: vista ferma, solo pivot nuovo
+  controls.target.copy(hit.point);
+  desiredTarget=null;
 });
 renderer.domElement.addEventListener("pointercancel",e=>{ activePointers.delete(e.pointerId); });
 renderer.domElement.addEventListener("pointerup",e=>{
@@ -1356,7 +1377,7 @@ new ResizeObserver(resize).observe(container); resize();
 
 
 /* self-test (?selftest=1): simula un pointerdown su un punto noto del
-   modello e verifica che controls.target si sposti verso quel punto. */
+   modello e verifica che controls.target venga impostato su quel punto. */
 let selfTestDone=false;
 function maybeSelfTest(){
   if(selfTestDone || !new URLSearchParams(location.search).has("selftest")) return;
@@ -1389,27 +1410,23 @@ function maybeSelfTest(){
       }
       if(cx===null){ out.textContent="SELFTEST SKIP: nessun hit sulla griglia"; return; }
       const before=controls.target.clone();
+      /* punto atteso: stesso raycast del handler, calcolato prima del tap */
+      const ndx=new THREE.Vector2(((cx-r.left)/r.width)*2-1, -((cy-r.top)/r.height)*2+1);
+      ray.setFromCamera(ndx,camera3);
+      const expHits=model?ray.intersectObject(model,true):[];
+      if(!expHits.length){ out.textContent="SELFTEST SKIP: nessun hit atteso"; return; }
+      const hitPoint=expHits[0].point.clone();
       const ev=new PointerEvent("pointerdown",{clientX:cx,clientY:cy,bubbles:true,pointerId:1,pointerType:"mouse"});
       renderer.domElement.dispatchEvent(ev);
-      const hitPoint=desiredTarget?desiredTarget.clone():null;
-      if(!hitPoint){ out.textContent="SELFTEST SKIP: nessun hit al centro-destra del viewport"; return; }
-      /* poll for convergence: frame rate varies a lot in headless runs */
+      /* meccanismo attuale: il target viene impostato in modo atomico al
+         pointerdown (niente lerp): la verifica e' immediata. */
       const dBefore=before.distanceTo(hitPoint);
-      const t0=Date.now();
-      const poll=setInterval(()=>{
-        /* drive the same lerp step the render loop performs each frame:
-           headless virtual time can starve requestAnimationFrame */
-        if(desiredTarget){ controls.target.lerp(desiredTarget,0.2); controls.update(); }
-        const dAfter=controls.target.distanceTo(hitPoint);
-        if(dAfter<dBefore*0.5 || Date.now()-t0>9000){
-          clearInterval(poll);
-          out.textContent=(dAfter<dBefore*0.5?"SELFTEST PASS":"SELFTEST FAIL")+
-            " target "+before.toArray().map(v=>v.toFixed(2)).join(",")+
-            " -> "+controls.target.toArray().map(v=>v.toFixed(2)).join(",")+
-            " hit "+hitPoint.toArray().map(v=>v.toFixed(2)).join(",")+
-            " dist "+dBefore.toFixed(3)+" -> "+dAfter.toFixed(3);
-        }
-      },500);
+      const dAfter=controls.target.distanceTo(hitPoint);
+      out.textContent=(dAfter<0.05?"SELFTEST PASS":"SELFTEST FAIL")+
+        " target "+before.toArray().map(v=>v.toFixed(2)).join(",")+
+        " -> "+controls.target.toArray().map(v=>v.toFixed(2)).join(",")+
+        " hit "+hitPoint.toArray().map(v=>v.toFixed(2)).join(",")+
+        " dist "+dBefore.toFixed(3)+" -> "+dAfter.toFixed(3);
     }catch(err){ out.textContent="SELFTEST ERROR: "+err.message; }
   },600);
 }
