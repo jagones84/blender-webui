@@ -328,6 +328,7 @@ if("serviceWorker" in navigator){
     <div id="sectionpanel">
       <div class="sphead"><span>Sezione (slice)</span><button class="iconbtn spx" id="sectionclose" type="button" title="Chiudi pannello sezione"></button></div>
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione attivo</label></div>
+      <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipvis" checked> Mostra piano e assi (gizmo)</label></div>
       <div class="row"><span class="lbl">Asse</span>
         <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select></div>
       <div class="row"><button id="clipcenter" type="button">Centra piano</button>
@@ -391,7 +392,7 @@ if("serviceWorker" in navigator){
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="groundchk"> Piano/Griglia</label>
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="rotchk"> Auto-rotate</label>
       </div>
-      <div class="row" style="color:var(--dim)"><span>Rotazione: un dito/mouse — ruota attorno al punto toccato · Due dita: pinch zoom + pan · Rotella: zoom senza limiti</span></div>
+      <div class="row" style="color:var(--dim)"><span>Mouse desktop: tieni premuto il DESTRO e trascina = ruota attorno al punto toccato · SINISTRO trascinato = pan · Rotella = zoom senza limiti. Touch: un dito ruota, due dita pinch zoom + pan.</span></div>
 
       <h4>Ispezione</h4>
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="ghostchk"> Trasparenza (ghost) sul selezionato</label></div>
@@ -729,11 +730,15 @@ controls.minDistance=0;                // zoom IN: nessun limite pratico
 controls.maxDistance=Infinity;         // zoom OUT: nessun limite
 controls.zoomSpeed=1.15;
 controls.autoRotateSpeed=1.2;
-/* Gesti standard (documentazione three.js OrbitControls):
-   mouse: sinistro = ruota, rotella = zoom, destro = pan.
+/* Gesti mouse (scelta operatore 2026-12-18, desktop): DESTRO = ruota
+   (orbita attorno al punto cliccato), SINISTRO = pan, rotella = zoom.
+   Nota: il sinistro resta anche il tasto del tap-selezione/cursore/
+   annotazioni (un click senza trascinamento seleziona, un trascinamento
+   fa pan). Il destro-drag orbita; OrbitControls fa preventDefault sul
+   contextmenu del canvas, quindi il menu del browser non disturba.
    touch: 1 dito = ruota, 2 dita = DOLLY_PAN (trascinate insieme = pan,
    pinch = zoom). touch-action:none e' impostato sul canvas in CSS. */
-controls.mouseButtons={LEFT:THREE.MOUSE.ROTATE,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.PAN};
+controls.mouseButtons={LEFT:THREE.MOUSE.PAN,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.ROTATE};
 controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN};
 /* ------------------------------------------------------- TransformControls --
    Gizmo UFFICIALE three.js (examples/jsm/controls/TransformControls.js,
@@ -795,7 +800,7 @@ tc.addEventListener("objectChange",()=>{ tcDirty=true; });
 tc.addEventListener("mouseUp",()=>{ persistGizmo(); });
 const GIZMO_MODES={move:"translate",transform:"translate",rotate:"rotate",scale:"scale"};
 function syncGizmo(){
-  if(tcOnClip&&clipAnchorRef){
+  if(tcOnClip&&clipAnchorRef&&clipOverlay){
     if(tc.object!==clipAnchorRef) tc.attach(clipAnchorRef);
     if(tc.getMode()!=="translate") tc.setMode("translate");
     if(tc.space!=="local") tc.setSpace("local");   // Z locale = normale del piano (la freccia): trascini LUNGO la normale
@@ -1097,6 +1102,7 @@ renderer.domElement.addEventListener("pointercancel",e=>{ activePointers.delete(
 renderer.domElement.addEventListener("pointerup",e=>{
   activePointers.delete(e.pointerId);
   if(gestureMulti){ if(!activePointers.size) gestureMulti=false; downPos=null; return; }
+  if(e.button!==undefined&&e.button>0){ downPos=null; return; }  // solo il SINISTRO seleziona: il destro-drag ruota
   if(!downPos) return;
   const dx=e.clientX-downPos[0], dy=e.clientY-downPos[1]; downPos=null;
   if(dx*dx+dy*dy>16 || !model) return;       // era un click, non un drag
@@ -1355,6 +1361,11 @@ $("ghostalpha").oninput=()=>{
 /* sezione (slice): un THREE.Plane condiviso da tutti i materiali */
 const clipPlane=new THREE.Plane(new THREE.Vector3(-1,0,0),0);
 let clipOn=false, clipAxis="X", clipTilt=0, clipSpin=0, clipPosFrac=0, clipDist=0, clipBase=null;
+/* clipOverlay: mostra/nascondi la RAFFIGURAZIONE della sezione (piano
+   arancione, frecce-normale e gizmo frecce/anelli) lasciando il taglio
+   ATTIVO. Serve a guardare il modello tagliato senza overlay in mezzo
+   (richiesta operatore 2026-12-18). */
+let clipOverlay=true;
 const clipAnchor=new THREE.Object3D(); clipAnchor.name="__bwui_clipanchor"; scene3.add(clipAnchor);
 const clipHelper=new THREE.Mesh(new THREE.PlaneGeometry(1,1),
   new THREE.MeshBasicMaterial({color:0xea7600,transparent:true,opacity:0.16,
@@ -1430,8 +1441,9 @@ function refreshClipping(){
     if(!n.isMesh) return;
     ghostMats(n).forEach(mt=>{ mt.clippingPlanes=clipOn?[clipPlane]:null; mt.clipShadows=true; });
   });
-  clipHelper.visible=clipOn;
-  clipArrow.visible=clipOn; clipArrowBack.visible=clipOn;
+  const showOverlay=clipOn&&clipOverlay;
+  clipHelper.visible=showOverlay;
+  clipArrow.visible=showOverlay; clipArrowBack.visible=showOverlay;
 }
 /* "Figura sparita" (fix 2026-12-17): sezione attiva e piano OLTRE il
    modello = bbox interamente sul lato scartato del piano (test esatto:
@@ -1469,6 +1481,22 @@ $("clipchk").onchange=()=>{
   setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): gizmo unico sul piano — frecce per spostare, anelli per ruotare")
                   :"Sezione spenta: modello intero", clipOn?"":"ok");
 };
+/* Mostra/nascondi la raffigurazione della sezione (piano arancione +
+   frecce/gizmo) senza spegnere il taglio: per guardare il modello
+   tagliato pulito. Nascondendo l'overlay il gizmo del piano si stacca. */
+$("clipvis").onchange=()=>{
+  clipOverlay=$("clipvis").checked;
+  if(!clipOverlay){
+    tcOnClip=false;
+    if(tc.object===clipAnchor) tc.detach();
+    if(tcR.object===clipAnchor) tcR.detach();
+    tcR.enabled=false;
+  }
+  refreshClipping();
+  if(clipOn&&clipOverlay) focusClipGizmo(); else syncGizmo();
+  setStatus(clipOverlay?"Sezione: piano e assi visibili"
+                       :"Sezione: piano e assi nascosti — il taglio resta attivo", clipOverlay?"":"ok");
+};
 $("clipaxis").onchange=()=>{ clipAxis=$("clipaxis").value; if(clipOn) clipUpdate(); };
 $("clippos").oninput=()=>{ clipPosFrac=+$("clippos").value; if(clipOn) clipUpdate(); };
 $("cliprot").oninput=()=>{ clipTilt=+$("cliprot").value; $("cliprotv").textContent=clipTilt+"°"; if(clipOn) clipUpdate(); };
@@ -1490,7 +1518,7 @@ function clipFromAnchor(){
   $("clipposv").textContent=clipDist.toFixed(2);
 }
 function focusClipGizmo(){
-  if(!clipOn) return;
+  if(!clipOn||!clipOverlay) return;
   tcOnClip=true;
   syncGizmo();   // aggancia ENTRAMBI i controlli all'ancora: gizmo unico
 }
@@ -1503,7 +1531,7 @@ tc.addEventListener("objectChange",()=>{ if(tc.object===clipAnchor) clipFromAnch
    in tutta l'app, quello ufficiale three.js. */
 renderer.domElement.addEventListener("pointerdown",e=>{
   if(e.button!==undefined&&e.button>0) return;
-  if(!clipOn||activePointers.size>1||anyGizmoDragging()) return;
+  if(!clipOn||!clipOverlay||activePointers.size>1||anyGizmoDragging()) return;
   if(activeTool==="annotate"||activeTool==="measure") return;
   const r=renderer.domElement.getBoundingClientRect();
   const nd=new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
@@ -2087,6 +2115,7 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get ghostOpacity(){ const n=ghostName?nodeByName[ghostName]:null; if(!n) return null;
     let op=null; n.traverse(m=>{ if(m.isMesh) op=(Array.isArray(m.material)?m.material[0]:m.material).opacity; }); return op; },
   get clipOn(){return clipOn;},
+  get clipOverlay(){return clipOverlay;},
   get clipConstant(){return clipPlane.constant;},
   get clipNormal(){return clipPlane.normal.toArray();},
   get clipTilt(){return clipTilt;}, get clipSpin(){return clipSpin;},

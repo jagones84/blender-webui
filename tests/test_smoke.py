@@ -81,7 +81,9 @@ class LayoutTest(unittest.TestCase):
         # three.js OrbitControls standard mapping (docs): 1 finger rotates,
         # 2 fingers DOLLY_PAN (drag together = pan, pinch = zoom)
         self.assertIn("controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN}", html)
-        self.assertIn("controls.mouseButtons={LEFT:THREE.MOUSE.ROTATE", html)
+        # mouse mapping (operator choice 2026-12-18): RIGHT = rotate/orbit,
+        # LEFT = pan, MIDDLE = dolly/zoom (touch gestures unchanged)
+        self.assertIn("controls.mouseButtons={LEFT:THREE.MOUSE.PAN,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.ROTATE}", html)
         self.assertIn("touch-action:none", html)
         # retarget raycast only for a single active pointer (v3 bug fix)
         self.assertIn("activePointers", html)
