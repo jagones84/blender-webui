@@ -45,6 +45,9 @@ if("serviceWorker" in navigator){
   header{background:var(--head);border-bottom:1px solid var(--line);padding:0 8px;z-index:30;flex:0 0 auto}
   .menubar{display:flex;align-items:center;gap:2px;min-height:34px}
   .logo{color:#ea7600;font-weight:700;margin-right:8px;font-size:14px;white-space:nowrap}
+  button.logo{border:none;background:none;font:inherit;color:#ea7600;font-weight:700;
+    margin-right:8px;font-size:14px;cursor:pointer;padding:2px 3px;border-radius:3px}
+  button.logo:hover{background:var(--panel)}
   button.menu{border:none;background:none;font:inherit}
   .menu{color:var(--txt);padding:3px 8px;border-radius:3px;cursor:pointer}
   .menu:hover{background:var(--panel)}
@@ -264,7 +267,7 @@ if("serviceWorker" in navigator){
 <body>
 <header>
   <div class="menubar">
-    <span class="logo">Blender</span>
+    <button class="logo" id="logomenu" data-menu="_root" title="Menu Blender (File / Edit / Render / Window / Help)">Blender</button>
     <button class="menu" id="filemenu_btn" data-menu="file">File</button><button class="menu" data-menu="edit">Edit</button><button class="menu" data-menu="render">Render</button>
     <button class="menu" data-menu="window">Window</button><button class="menu" data-menu="help">Help</button>
     <span class="ver">5.3.0 · Web UI v3 (DGX Spark)</span>
@@ -2639,6 +2642,17 @@ const MENUS={
     {sep:1},
     {t:"Informazioni (versione build)",run:menuAbout},
   ],
+  /* Blender's topbar logo IS a menu, and on a phone it is the ONLY way in:
+     under 820px the five labels are hidden so the header stays on screen
+     (found by the 2026-12-18 headless hit-test: on a 412px viewport every
+     .menu had width 0, i.e. no menu was reachable on a phone). */
+  _root:[
+    {t:"File",sub:async()=>MENUS.file},
+    {t:"Edit",sub:async()=>MENUS.edit},
+    {t:"Render",sub:async()=>MENUS.render},
+    {t:"Window",sub:async()=>MENUS.window},
+    {t:"Help",sub:async()=>MENUS.help},
+  ],
 };
 /* File > Open Recent: the list the server really opened (/api/recent). */
 async function recentItems(){
@@ -2673,9 +2687,14 @@ function menuAppend(items){
     const b=document.createElement("button"); b.type="button"; b.className="mi";
     const l=document.createElement("span"); l.textContent=it.t; b.append(l);
     if(it.k){ const k=document.createElement("span"); k.className="k"; k.textContent=it.k; b.append(k); }
+    /* stopPropagation matters: a submenu replaces menuDrop's children while
+       the click is still bubbling, so by the time document sees it the
+       original target is detached and the "click outside" handler would
+       close the dropdown the user just opened (bug 2026-12-18, found by the
+       menubar hit-test: every submenu shut instantly). */
     if(it.disabled){ b.disabled=true; b.title=it.why||"non disponibile nella Web UI"; }
-    else if(it.sub){ b.onclick=()=>menuSubmenu(it.t, it.sub); }
-    else { b.onclick=()=>{ closeMenu(); menuRun(it); }; }
+    else if(it.sub){ b.onclick=(e)=>{ e.stopPropagation(); menuSubmenu(it.t, it.sub); }; }
+    else { b.onclick=(e)=>{ e.stopPropagation(); closeMenu(); menuRun(it); }; }
     menuDrop.append(b);
   });
 }
@@ -2704,11 +2723,15 @@ function openMenuFor(name, btn){
   menuDrop.classList.add("on");
   menuOpenBtn=btn; btn.setAttribute("aria-expanded","true");
 }
-document.querySelectorAll(".menu[data-menu]").forEach(btn=>{
+document.querySelectorAll("[data-menu]").forEach(btn=>{
   btn.onclick=(e)=>{ e.stopPropagation();
     if(menuOpenBtn===btn){ closeMenu(); return; }
     openMenuFor(btn.dataset.menu, btn); }; });
-document.addEventListener("click",(e)=>{ if(!menuDrop.contains(e.target)) closeMenu(); });
+document.addEventListener("click",(e)=>{
+  /* composedPath() is frozen at dispatch time, so it still contains the
+     dropdown even if a handler re-rendered its children mid-bubble. */
+  const path=(e.composedPath && e.composedPath()) || [];
+  if(!path.includes(menuDrop) && !menuDrop.contains(e.target)) closeMenu(); });
 document.addEventListener("keydown",(e)=>{ if(e.key==="Escape") closeMenu(); });
 document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>{
   document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.remove("on")); w.classList.add("on"); });

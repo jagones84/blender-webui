@@ -53,7 +53,9 @@ lavoro.
   viewport, Console di sistema (log Blender), Barra di stato, workspace,
   Nuova finestra; Manuale/Tutorial/…/Informazioni. Le voci che l'headless
   non può fare restano **disabilitate col motivo nel tooltip** — nessun
-  pulsante finto.
+  pulsante finto. Su schermo stretto (<820px) le cinque etichette sono
+  nascoste per tenere la barra dentro lo schermo: il **logo Blender** apre
+  il menu con tutti e cinque (come il menu del logo nella topbar di Blender).
 - **Foto → Modello**: coda di job che ricostruisce un modello da una foto
   (pipeline bpy dedicata) e lo pubblica come scena.
 

@@ -101,6 +101,45 @@ async def main():
               return document.querySelector('#menumain').classList.contains('on'); })()"""
               % json.dumps(name), await_promise=True)
 
+        async def label_state(name):
+            return await c.eval("""(() => { const b=[...document.querySelectorAll('.menu[data-menu]')]
+              .find(x=>x.textContent===%s); if(!b) return null;
+              const r=b.getBoundingClientRect();
+              return {visible: r.width>0 && r.height>0 && r.right>0 && r.left<innerWidth,
+                      x:r.left+r.width/2, y:r.top+r.height/2}; })()""" % json.dumps(name))
+
+        async def logo_state():
+            return await c.eval("""(() => { const b=document.querySelector('#logomenu');
+              if(!b) return null; const r=b.getBoundingClientRect();
+              const t=document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+              return {visible: r.width>0, hit: !!(t && (t===b || b.contains(t))),
+                      x:r.left+r.width/2, y:r.top+r.height/2}; })()""")
+
+        async def open_named(name):
+            """Open a top menu through the affordance the user really has:
+            the label when it is on screen, otherwise the Blender logo menu
+            (which is the only entry point under 820px)."""
+            st = await label_state(name)
+            if st and st["visible"]:
+                await c.eval("document.body.click()")
+                await asyncio.sleep(0.15)
+                await c.mouse_click(st["x"], st["y"])
+                await asyncio.sleep(0.3)
+                return "label"
+            lg = await logo_state()
+            if not lg or not lg["hit"]:
+                return None
+            await c.eval("document.body.click()")
+            await asyncio.sleep(0.15)
+            await c.mouse_click(lg["x"], lg["y"])
+            await asyncio.sleep(0.4)
+            r = await item_rect(name)
+            if not r:
+                return None
+            await c.mouse_click(r["x"], r["y"])
+            await asyncio.sleep(0.4)
+            return "logo"
+
         async def item_rect(label):
             return await c.eval("""(() => { const it=[...document.querySelectorAll('#menumain button.mi')]
               .find(b=>b.textContent.startsWith(%s)); if(!it) return null;
@@ -109,10 +148,10 @@ async def main():
                       title:it.title||''}; })()""" % json.dumps(label))
 
         async def click(menu, label):
-            await c.eval("document.body.click()")
             await c.eval("window.__probeOpen=null")
-            await asyncio.sleep(0.15)
-            await open_menu(menu)
+            how = await open_named(menu)
+            if how is None:
+                return None
             r = await item_rect(label)
             if not r:
                 return None
@@ -154,16 +193,51 @@ async def main():
                 await asyncio.sleep(0.4)
 
         async def submenu(menu, label):
-            await c.eval("document.body.click()")
-            await asyncio.sleep(0.15)
-            await open_menu(menu)
+            how = await open_named(menu)
+            if how is None:
+                return None, None
             r = await item_rect(label)
             if not r:
-                return None
+                return None, None
             await c.mouse_click(r["x"], r["y"])
             await asyncio.sleep(0.8)
-            return await c.eval("""(() => [...document.querySelectorAll('#menumain button.mi')]
+            items = await c.eval("""(() => [...document.querySelectorAll('#menumain button.mi')]
               .map(b=>({label:b.textContent, disabled:b.disabled})))()""")
+            # the submenu must STAY open (a click that bubbles to the
+            # "click outside" handler used to close it instantly) and its
+            # entries must be hittable
+            vis = await c.eval("""(() => { const d=document.querySelector('#menumain');
+              const r=d.getBoundingClientRect();
+              const its=[...d.querySelectorAll('button.mi')];
+              const hits=its.filter(b=>{const q=b.getBoundingClientRect();
+                const t=document.elementFromPoint(q.left+q.width/2, q.top+q.height/2);
+                return !!(t && (t===b || b.contains(t)));}).length;
+              return {on:d.classList.contains('on'), w:r.width, h:r.height,
+                      n:its.length, hits:hits}; })()""")
+            return items, vis
+
+        # Menubar reachability: on a wide window the five labels must be on
+        # screen; under 820px they are hidden by design, so the Blender logo
+        # menu must then offer all five (the phone entry point).
+        top_names = ["File", "Edit", "Render", "Window", "Help"]
+        seen = {}
+        for nm in top_names:
+            st = await label_state(nm)
+            seen[nm] = bool(st and st["visible"])
+        lg = await logo_state()
+        root_items = []
+        if lg and lg["hit"]:
+            await c.mouse_click(lg["x"], lg["y"])
+            await asyncio.sleep(0.4)
+            root_items = await c.eval(
+                "[...document.querySelectorAll('#menumain button.mi')].map(b=>b.textContent)")
+            await c.eval("document.body.click()")
+            await asyncio.sleep(0.2)
+        labels_ok = all(seen.values())
+        logo_ok = all(any(str(i).startswith(n) for i in root_items) for n in top_names)
+        E.report("menubar reachable (labels on screen, or logo menu with all five)",
+                 labels_ok or logo_ok,
+                 f"labels={seen} logo_hit={bool(lg and lg['hit'])} logo_menu={root_items[:7]}")
 
         # ------------------------------- File -------------------------------
         await check("File", "Apri scena", f"{S}.startsWith('OK: open_scene')", kind="job")
@@ -232,17 +306,21 @@ async def main():
         await check("Help", "Informazioni", f"{S}.includes('build')")
 
         # ----------------------------- submenus -----------------------------
-        sub = await submenu("File", "Apri recente")
+        sub, vis = await submenu("File", "Apri recente")
         labels = [s["label"] for s in (sub or [])]
-        E.report("File > Apri recente lists real scenes",
-                 bool(sub) and sub[0]["label"].startswith("\u25c2")
+        E.report("File > Apri recente: submenu stays open, real scenes, hittable",
+                 bool(sub) and bool(vis) and vis["on"] and vis["h"] > 0
+                 and vis["n"] > 0 and vis["hits"] == vis["n"]
+                 and sub[0]["label"].startswith("\u25c2")
                  and not any("Nessuna scena recente" in l for l in labels)
-                 and len(labels) > 2, str(labels[:4]))
+                 and len(labels) > 2, f"vis={vis} {labels[:4]}")
         await c.eval("document.body.click()")
-        sub = await submenu("Edit", "Cronologia annulla")
-        E.report("Edit > Cronologia annulla lists undo steps",
-                 bool(sub) and any(not s["disabled"] for s in sub),
-                 str([s["label"] for s in (sub or [])][:4]))
+        sub, vis = await submenu("Edit", "Cronologia annulla")
+        E.report("Edit > Cronologia annulla: submenu stays open, undo steps hittable",
+                 bool(sub) and bool(vis) and vis["on"] and vis["h"] > 0
+                 and vis["n"] > 0 and vis["hits"] == vis["n"]
+                 and any(not s["disabled"] for s in sub),
+                 f"vis={vis} {[s['label'] for s in (sub or [])][:4]}")
         await c.eval("document.body.click()")
 
         # --------------------- destructive (scratch instance) ---------------
