@@ -66,6 +66,11 @@ class LayoutTest(unittest.TestCase):
         # orbit around the touched point: pointerdown raycast moves the target
         self.assertIn("desiredTarget", html)
         self.assertIn("intersectObject", html)
+        # click-vs-drag tolerance: a desktop click is never motionless, so
+        # the threshold must be generous (regression 2026-12-18: the old
+        # 4px check swallowed every jittery click -> no viewport selection)
+        self.assertIn("CLICK_SLOP_PX", html)
+        self.assertNotIn("dx*dx+dy*dy>16", html)
         # initial target = real bounding-box centre of the loaded model
         self.assertIn("getBoundingSphere", html)
         # unlimited zoom + damping stay

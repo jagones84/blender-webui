@@ -1031,6 +1031,14 @@ function syncVisibility(){
    drag il target non si muove piu': si ruota attorno al punto afferrato. */
 const ray=new THREE.Raycaster();
 let desiredTarget=null, downPos=null;
+/* Soglia click-vs-drag (px). Un click vero NON e' fermo: con un mouse
+   desktop la mano si muove di qualche pixel tra press e release. Con la
+   vecchia soglia di 4px (16) quei click cadevano nel ramo "era un drag"
+   e non selezionavano nulla: bug SOLO desktop, misurato col dispatcher
+   CDP (jitter 4px e 6px -> nessuna selezione; 0px e 2px -> ok). 10px
+   copre il tremore normale e lascia fuori solo i trascinamenti VOLUTI
+   (pan/orbita), che sono molto piu' lunghi. Vale per mouse e touch. */
+const CLICK_SLOP_PX=10;
 function pickPoint(e){
   if(!model) return null;
   const r=renderer.domElement.getBoundingClientRect();
@@ -1102,7 +1110,7 @@ renderer.domElement.addEventListener("pointerup",e=>{
   if(gestureMulti){ if(!activePointers.size) gestureMulti=false; downPos=null; return; }
   if(!downPos) return;
   const dx=e.clientX-downPos[0], dy=e.clientY-downPos[1]; downPos=null;
-  if(dx*dx+dy*dy>16 || !model) return;       // era un click, non un drag
+  if(dx*dx+dy*dy>CLICK_SLOP_PX*CLICK_SLOP_PX || !model) return;  // era un click, non un drag
   const hit=pickPoint(e);
   if(!hit) return;
   let n=hit.object;
