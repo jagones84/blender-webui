@@ -103,6 +103,48 @@ def export_glb(path):
     # would export an empty 132-byte GLB and the web viewport would silently
     # show nothing while claiming the scene loaded. In that case ignore the
     # hiding and export everything, so the model can never vanish silently.
+    # Render backdrops from photo->model builds — one huge flat plane
+    # under a small model (e.g. "Ground" 40x40 under a 4-unit trimmer) —
+    # are NOT part of the model: they exist so the Cycles render has a
+    # studio floor. In the web viewer they dominate the framing and read
+    # as a foreign white slab, so they are excluded from the VIEWPORT
+    # export only (they stay in the .blend and in renders). Conservative
+    # geometric rule: a mesh is a backdrop when its world bbox is flat
+    # (thinnest side <= 1% of its horizontal extent) AND its horizontal
+    # extent is >= 3x the largest horizontal extent of any non-flat
+    # mesh. If every mesh is flat, nothing is excluded.
+    _backdrop_hidden = []
+    try:
+        import mathutils
+
+        def _wbbox(o):
+            pts = [o.matrix_world @ mathutils.Vector(c) for c in o.bound_box]
+            xs = [p.x for p in pts]; ys = [p.y for p in pts]; zs = [p.z for p in pts]
+            return (max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+
+        def _hext(s):
+            return max(s[0], s[1])
+
+        def _flat(s):
+            return _hext(s) > 0 and min(s) <= 0.01 * _hext(s)
+
+        _sizes = {o.name: _wbbox(o)
+                  for o in bpy.context.scene.objects if o.type == "MESH"}
+        _solid_ext = 0.0
+        for _s in _sizes.values():
+            if not _flat(_s):
+                _solid_ext = max(_solid_ext, _hext(_s))
+        if _solid_ext > 0:
+            for _n, _s in _sizes.items():
+                if _flat(_s) and _hext(_s) >= 3.0 * _solid_ext:
+                    _o = bpy.data.objects.get(_n)
+                    if _o is not None and not _o.hide_viewport:
+                        _o.hide_viewport = True
+                        _backdrop_hidden.append(_o)
+    except Exception:
+        for _o in _backdrop_hidden:
+            _o.hide_viewport = False
+        _backdrop_hidden = []
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     any_visible = False
     for o in meshes:
@@ -117,8 +159,14 @@ def export_glb(path):
     # Atomic write: export to a temp file and rename, so a concurrent
     # /files/current.glb read can never fetch a truncated GLB.
     tmp_path = path + ".tmp.glb"
+    # export_apply=True: the viewport model must look like the render.
+    # With the exporter default (False) unapplied modifiers — e.g. the
+    # BEVEL on every part of a photo->model build — vanish from the
+    # viewport, which showed sharp blocks while the render was beveled
+    # (bug 2026-12-17). Export-time evaluation only: the .blend and its
+    # modifiers are not touched.
     bpy.ops.export_scene.gltf(filepath=tmp_path, export_format="GLB",
-                              use_visible=any_visible)
+                              use_visible=any_visible, export_apply=True)
     os.replace(tmp_path, path)
     for _name in _sel:
         _o = bpy.data.objects.get(_name)
@@ -126,6 +174,8 @@ def export_glb(path):
             _o.select_set(True)
     if _act and bpy.data.objects.get(_act) is not None:
         bpy.context.view_layer.objects.active = bpy.data.objects[_act]
+    for _o in _backdrop_hidden:
+        _o.hide_viewport = False
 
 
 # -------------------------------------------------------------- materials ---
@@ -405,7 +455,17 @@ def main():
         elif op == "import_file":
             src = p["path"]
             ext = os.path.splitext(src)[1].lower()
-            before = set(o.name for o in bpy.context.scene.objects)
+            # Opening a model file must show THAT model. The server
+            # prepares the working scene from the default scene (Osprey)
+            # before an import, and until 2026-12-17 the file was simply
+            # ADDED to it: opening the trimmer .glb showed the Osprey
+            # with the trimmer inside (164 objects instead of 30).
+            # Empty the scene first — objects only: scene settings and
+            # world of the base scene are kept on purpose (they give
+            # imported files render settings/camera service defaults).
+            bpy.ops.object.select_all(action="SELECT")
+            bpy.ops.object.delete()
+            before = set()
             if ext in (".glb", ".gltf"):
                 bpy.ops.import_scene.gltf(filepath=src)
             elif ext == ".obj":

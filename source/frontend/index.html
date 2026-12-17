@@ -681,6 +681,7 @@ const container=$("glcanvas");
 const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.12;
 renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.localClippingEnabled=true;   // sezione: material.clippingPlanes attivi (blocco ispezione)
@@ -833,10 +834,16 @@ async function persistGizmo(){
   try{ const j=await api("transform",p); afterMutation(j); }
   catch(err){ loadState(); loadGLB(); }
 }
-const hemi=new THREE.HemisphereLight(0xffffff,0x333333,0.7); scene3.add(hemi);
+const hemi=new THREE.HemisphereLight(0xffffff,0x333333,1.0); scene3.add(hemi);
 const sun=new THREE.DirectionalLight(0xffffff,2.2);
 sun.position.set(12,-8,18); sun.castShadow=true;
 sun.shadow.mapSize.set(2048,2048); scene3.add(sun);
+/* Fill da dietro/sinistra, senza ombre: i materiali scuri delle scene
+   da foto (plastica nera, albedo 0.04) col solo sole risultavano neri
+   piatti nel viewer mentre nel render Cycles si leggono (bug
+   2026-12-17). Luci del SOLO viewer: non toccano scena né render. */
+const fill=new THREE.DirectionalLight(0xdfe8ff,0.55);
+fill.position.set(-12,6,-14); scene3.add(fill);
 const groundGroup=new THREE.Group(); scene3.add(groundGroup);
 const grid=new THREE.GridHelper(200,200,0x666666,0x444444); groundGroup.add(grid);
 const shadowPlane=new THREE.Mesh(new THREE.PlaneGeometry(400,400),
@@ -925,7 +932,12 @@ const animClock=new THREE.Clock();
 async function loadGLB(fit=false){
   const loader=new GLTFLoader();
   try{
-    const gltf=await loader.loadAsync("/files/current.glb?t="+Date.now());
+    /* URL versionato col contenuto del GLB (glb_version dallo stato,
+       sha256 lato server): il path /files/current.glb è unico per tutte
+       le scene, senza versione una cache poteva mostrare il modello
+       della scena precedente (bug 2026-12-17). */
+    const glbV=(lastState&&lastState.glb_version)||Date.now();
+    const gltf=await loader.loadAsync("/files/current.glb?v="+glbV);
     let meshCount=0; gltf.scene.traverse(n=>{ if(n.isMesh) meshCount++; });
     window.__bwuiMeshCount=meshCount;
     /* Empty-GLB guard (bug 2026-12-15): the exported GLB can contain zero
@@ -2085,6 +2097,11 @@ $("photosubmit").onclick=async()=>{
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||("HTTP "+r.status));
     setStatus("Foto in coda (job "+j.job.id+"): Muse la trasformer\u00e0 in modellino","ok");
+    /* Reset del form: senza, anteprima e dati della foto appena inviata
+       restavano nel pannello e lo stesso file non era riselezionabile
+       (l'input file non ri-scatta onchange per lo stesso file). */
+    photoData=null; $("photofile").value="";
+    $("photopreview").style.display="none"; $("photopreview").removeAttribute("src");
     refreshPhotoJobs();
   }catch(e){ setStatus("Errore invio foto: "+e.message,"err"); }
   finally{ setBusy(false); }
@@ -2099,6 +2116,16 @@ async function refreshPhotoJobs(){
       const d=document.createElement("div"); d.className="jobrow";
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
         (job.scene?(" \u00b7 scena: "+job.scene):"");
+      /* Foto e render DEL JOB (endpoint per-job): senza, l'unica
+         immagine render in app era /files/render.png condiviso, che
+         restava quello del turbofan per ogni foto caricata (bug
+         2026-12-17). */
+      if(job.photo){ const b=document.createElement("button"); b.type="button";
+        b.textContent="Foto"; b.style.marginLeft="8px";
+        b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/photo"); d.append(b); }
+      if(job.status==="done"&&job.render){ const b=document.createElement("button"); b.type="button";
+        b.textContent="Render"; b.style.marginLeft="4px";
+        b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/render"); d.append(b); }
       box.append(d);
     });
   }catch(e){ /* backend non pronto: riprova al prossimo giro */ }

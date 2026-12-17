@@ -266,9 +266,31 @@ def run_blender(op, params=None, timeout=180):
         result = json.load(f)
     result["log_tail"] = log_tail
     if result.get("ok") and isinstance(result.get("state"), dict):
+        v = glb_version()
+        if v:
+            result["state"]["glb_version"] = v
         STATE_CACHE["state"] = result["state"]
         STATE_CACHE["at"] = time.time()
     return result
+
+
+def glb_version():
+    """Content version (sha256 prefix) of the current viewport GLB.
+
+    The frontend loads /files/current.glb?v=<glb_version>: the file has
+    one shared fixed path for every scene, so without a content version
+    a browser/service-worker cache could keep showing the PREVIOUS
+    scene's model after a scene change (bug 2026-12-17). The version
+    changes exactly when the exported model changes."""
+    p = os.path.join(OUTPUTS, "current.glb")
+    try:
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()[:12]
+    except OSError:
+        return None
 
 
 SCENE_EXTS = (".blend", ".glb", ".gltf", ".obj", ".stl")
@@ -369,6 +391,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = run_blender("state")
             r["history"] = HISTORY.counts()
             r["current_scene"] = read_current_scene()
+            if isinstance(r.get("state"), dict):
+                v = glb_version()
+                if v:
+                    r["state"] = dict(r["state"], glb_version=v)
             self.send_json(r)
         elif path == "/api/history":
             self.send_json({"ok": True, "history": HISTORY.counts()})
@@ -377,9 +403,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/photo_jobs":
             self.send_json({"ok": True, "jobs": list_photo_jobs()})
         elif path.startswith("/api/photo_jobs/"):
-            jid = os.path.basename(path)
-            job = _photo_job_read(os.path.join(PHOTO_JOBS, jid))
-            if job:
+            parts = path.strip("/").split("/")
+            jid = parts[2] if len(parts) > 2 else ""
+            job = _photo_job_read(os.path.join(PHOTO_JOBS, jid)) if jid else None
+            if job and len(parts) >= 4 and parts[3] in ("render", "photo"):
+                # Serve THIS job's own files. The only other render image
+                # in the app is the shared /files/render.png (the live
+                # scene's last render): it showed the turbofan render for
+                # every photo job, whatever photo was uploaded (bug
+                # 2026-12-17). Each job now exposes its own render/photo.
+                fname = "render.png" if parts[3] == "render" else job.get("photo", "")
+                fp = os.path.join(PHOTO_JOBS, jid, os.path.basename(fname or ""))
+                if fname and os.path.isfile(fp):
+                    self.serve_file(fp)
+                else:
+                    self.send_json({"ok": False, "error": "file not found"}, 404)
+            elif job:
                 self.send_json({"ok": True, "job": job})
             else:
                 self.send_json({"ok": False, "error": "job not found"}, 404)
