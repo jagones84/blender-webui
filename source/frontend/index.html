@@ -903,7 +903,12 @@ function pickPoint(e){
   const nd=new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1, -((e.clientY-r.top)/r.height)*2+1);
   ray.setFromCamera(nd,camera3);
   const hits=ray.intersectObject(model,true);
-  return hits.length?hits[0]:null;
+  if(!hits.length) return null;
+  /* Con la sezione attiva il raycast colpisce anche le superfici
+     tagliate (invisibili): il punto toccato e' la prima superficie
+     VISIBILE lungo il raggio, cioe' la prima sul lato mantenuto. */
+  if(clipOn){ const kept=hits.find(h=>clipPlane.distanceToPoint(h.point)>=0); return kept||null; }
+  return hits[0];
 }
 /* Puntatori attivi: traccia solo quanti dita sono giu (il secondo dito
    annulla tap-select e retarget: il gesto diventa pan/pinch di
