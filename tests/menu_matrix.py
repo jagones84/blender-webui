@@ -20,7 +20,7 @@ Usage:
 Exit code 0 only if every check passes.
 Env: E2E_PORT (CDP port, default 9334), MENU_SHOTS (screenshots dir).
 """
-import argparse, asyncio, json, os, subprocess, sys, time
+import argparse, asyncio, json, os, subprocess, sys, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -362,6 +362,53 @@ async def main():
             await stub()
             await check("File", "Esci", f"{S}.includes('Scena salvata')", kind="job")
             await unstub()
+
+        # ------------- menus vs a STUCK busy state (2026-12-18) ------------
+        # A tab resumed after a request never settled keeps believing it is
+        # working; every entry that went through a setBusy()-disabled control
+        # (Render immagine, Viste rapide, Importa) then did NOTHING -- the
+        # operator's "the menus don't load anything". Entries must act
+        # regardless, and coming back to the foreground must clear the stale
+        # state once the server says it is idle.
+        stuck_dom = """(() => {
+          document.querySelectorAll("#props button, #props input, #props select, " +
+            "#renderbtn, #openscene, #uploadbtn, .timeline button").forEach(x=>x.disabled=true);
+          document.body.classList.add("busy");
+          document.querySelector('#statuspill').textContent="Blender sta lavorando: select \\u2026";
+          return true; })()"""
+        await c.eval(stuck_dom)
+        await click("Render", "Frontale")
+        await asyncio.sleep(1.5)
+        s = await c.eval(S)
+        E.report("menu Render > Frontale acts while the UI is stuck-busy",
+                 "snapshot" in s, f"status={s[:60]!r}")
+
+        # wait (server side) until no bpy job is in flight, then hang the
+        # app's own call: that is exactly the frozen-tab state
+        idle = False
+        for _ in range(200):
+            try:
+                with urllib.request.urlopen(args.base + "/api/state", timeout=10) as r:
+                    j = json.loads(r.read())
+                if j.get("ok") and not j.get("busy") and not j.get("stale"):
+                    idle = True
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(3)
+        await c.eval("""(() => { const o=window.fetch; window.__of=o;
+          window.fetch=(u,p)=>String(u).includes('/api/action') ? new Promise(()=>{}) : o(u,p); })()""")
+        await click("Edit", "Seleziona tutto")
+        await asyncio.sleep(1.5)
+        held = await c.eval("document.body.classList.contains('busy')")
+        await c.eval("(() => { if(window.__of) window.fetch=window.__of; })()")
+        await c.eval("document.dispatchEvent(new Event('visibilitychange'))")
+        await c.eval("window.dispatchEvent(new Event('focus'))")
+        healed = await c.wait_for(
+            "!document.body.classList.contains('busy')", timeout=30)
+        E.report("a hung request is healed on return to the foreground",
+                 bool(idle and held and healed),
+                 f"server_idle={idle} held={held} healed={healed}")
 
         E.report("menu matrix: console errors", len(c.console_errors) == 0,
                  f"{len(c.console_errors)} {c.console_errors[:3]}")

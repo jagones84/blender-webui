@@ -573,9 +573,12 @@ async function checkBuild(){
     }
   }catch(e){}
 }
-window.addEventListener("pageshow",checkBuild);
-window.addEventListener("focus",checkBuild);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkBuild();});
+/* Both self-heals run whenever the page comes back to the foreground: a
+   stale build (checkBuild) and a stale busy state (probeBusy). */
+window.addEventListener("pageshow",()=>{ checkBuild(); probeBusy(); });
+window.addEventListener("focus",()=>{ checkBuild(); probeBusy(); });
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden){ checkBuild(); probeBusy(); } });
 checkBuild();
 
 /* --------------------------------------------------------------- icons -- */
@@ -2163,6 +2166,7 @@ setInterval(refreshPhotoJobs,8000); refreshPhotoJobs();
 
 /* -------------------------------------------------------------- backend -- */
 function setStatus(msg, cls){const s=$("statuspill");s.textContent=msg;s.className=cls||"";s.id="statuspill";if(cls)s.classList.add(cls);}
+let busyTimer=null;
 function setBusy(b){
   busy=b;
   document.body.classList.toggle("busy",b);
@@ -2175,6 +2179,31 @@ function setBusy(b){
     "#props button, #props input, #props select, #renderbtn, #openscene, " +
     "#uploadbtn, .timeline button")
     .forEach(x=>x.disabled=b);
+  /* Watchdog against a STUCK busy state: a tab frozen while a job was in
+     flight (service restarted, connection gone) resumes believing it is
+     still working -- for ever -- while the server is idle, and then every
+     action that goes through a control disabled above looks dead
+     (bug 2026-12-18). While busy, ask the server every 5 s; when it says it
+     is not working, clear the flag and re-read the scene. */
+  if(b && !busyTimer) busyTimer=setInterval(probeBusy,5000);
+  else if(!b && busyTimer){ clearInterval(busyTimer); busyTimer=null; }
+}
+async function probeBusy(){
+  if(!busy) return;
+  try{
+    const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),4000);
+    const r=await fetch("/api/state",{cache:"no-store",signal:ctl.signal});
+    clearTimeout(t);
+    const j=await r.json();
+    /* /api/state answers from the cache with busy+stale while a bpy job is
+       really running, and runs the (fast) state job when it is idle: a
+       fast answer without those flags means the server is NOT working. */
+    if(j && j.ok && !j.busy && !j.stale){
+      setBusy(false);
+      setStatus("Blender non stava più lavorando: stato riletto dal server","ok");
+      loadState();
+    }
+  }catch(e){ /* still busy or unreachable: keep waiting */ }
 }
 let lastHistory={undo:0,redo:0};
 
@@ -2329,10 +2358,9 @@ document.querySelectorAll(".cleart").forEach(b=>b.onclick=async()=>{ if(!selecte
 $("shadesmooth").onclick=async()=>{ if(selected) afterMutation(await api("shade",{name:selected,mode:"smooth"})); };
 $("shadeflat").onclick=async()=>{ if(selected) afterMutation(await api("shade",{name:selected,mode:"flat"})); };
 $("origingeo").onclick=async()=>{ if(selected) afterMutation(await api("origin_to_geometry",{name:selected})); };
-$("selall").onclick=async()=>{ applyState(await api("select_all",{action:"SELECT"}),true); };
-$("selnone").onclick=async()=>{ applyState(await api("select_all",{action:"DESELECT"}),true); };
-$("selinvert").onclick=async()=>{ applyState(await api("select_all",{action:"INVERT"}),true);
-  setStatus("Selezione Blender invertita — gli oggetti selezionati in Blender hanno la barra azzurra nell'Outliner","ok"); };
+$("selall").onclick=()=>doSelectAll("SELECT");
+$("selnone").onclick=()=>doSelectAll("DESELECT");
+$("selinvert").onclick=()=>doSelectAll("INVERT");
 async function doIsolate(){ if(!selected) return;
   afterMutation(await api("isolate",{name:selected})); }
 $("isolatebtn").onclick=doIsolate; $("isolate2").onclick=doIsolate;
@@ -2401,13 +2429,24 @@ async function doRender(){
     " · "+((j.gpu_devices||[]).join(", "))+" · "+(j.resolution||[]).join("×");
   showImg("/files/render.png"); }
 $("renderbtn").onclick=doRender; $("renderbtn2").onclick=doRender;
-document.querySelectorAll(".snap").forEach(b=>b.onclick=async()=>{
-  const j=await api("snapshot",{...renderParams(),view:b.dataset.v},600000);
+/* The snapshot action is a function so the Render menu can call it
+   directly: the .snap buttons live in #props and setBusy() disables them,
+   and a menu entry that clicks a disabled button does NOTHING (bug
+   2026-12-18: "the menus don't load anything"). */
+async function doSnapshot(view){
+  const j=await api("snapshot",{...renderParams(),view},600000);
   $("renderinfo").textContent="Vista "+j.view+" · "+(j.engine||"")+" · "+(j.resolution||[]).join("×");
-  showImg("/files/snapshot.png"); });
+  showImg("/files/snapshot.png"); }
+document.querySelectorAll(".snap").forEach(b=>b.onclick=()=>doSnapshot(b.dataset.v));
 
-$("undo").onclick=async()=>{ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} };
-$("redo").onclick=async()=>{ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} };
+async function doUndo(){ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} }
+async function doRedo(){ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} }
+$("undo").onclick=doUndo; $("redo").onclick=doRedo;
+/* Selection: one function for the Outliner buttons and the Edit menu. */
+async function doSelectAll(action){
+  applyState(await api("select_all",{action}),true);
+  if(action==="INVERT")
+    setStatus("Selezione Blender invertita — gli oggetti selezionati in Blender hanno la barra azzurra nell'Outliner","ok"); }
 async function openScene(name){
   const j=await api("open_scene",{scene:name});
   selected=j.state.active; selBoxExplicit=false; syncSceneSelect(name);
@@ -2461,13 +2500,12 @@ function menuFocusRename(){
 function menuDownload(url, name){ const a=document.createElement("a");
   a.href=url; a.download=name; document.body.append(a); a.click(); a.remove();
   setStatus("Download avviato: "+name,"ok"); }
-function menuSnapshot(v){ const b=document.querySelector('.snap[data-v="'+v+'"]'); if(b) b.click(); }
 function menuWorkspaceStep(d){
   const tabs=[...document.querySelectorAll("#wsbar .ws")]; if(!tabs.length) return;
   const i=Math.max(0, tabs.findIndex(t=>t.classList.contains("on")));
   const nx=tabs[(i+d+tabs.length)%tabs.length]; nx.click();
   setStatus("Workspace: "+nx.textContent,"ok"); }
-function menuImport(){ setStatus("Scegli il file da importare…"); $("uploadbtn").click(); }
+function menuImport(){ setStatus("Scegli il file da importare…"); $("upload").click(); }
 function menuFullscreen(){
   if(document.fullscreenElement){
     if(document.exitFullscreen) document.exitFullscreen();
@@ -2580,34 +2618,34 @@ const MENUS={
     {t:"Esci",k:"Ctrl+Q",run:menuQuit},
   ],
   edit:[
-    {t:"Annulla",k:"Ctrl+Z",run:()=>$("undo").click()},
-    {t:"Ripeti",k:"Shift+Ctrl+Z",run:()=>$("redo").click()},
+    {t:"Annulla",k:"Ctrl+Z",run:doUndo},
+    {t:"Ripeti",k:"Shift+Ctrl+Z",run:doRedo},
     {t:"Cronologia annulla",sub:undoHistoryItems},
     {sep:1},
     {t:"Rinomina oggetto attivo",k:"F2",run:menuFocusRename},
     {t:"Rinomina multipla",run:menuBatchRename},
     {sep:1},
     {head:"Selezione (da Object \u25b8 Select)"},
-    {t:"Seleziona tutto",k:"Ctrl+A",run:()=>$("selall").click()},
-    {t:"Deseleziona tutto",k:"Alt+A",run:()=>$("selnone").click()},
-    {t:"Inverti selezione",k:"Ctrl+I",run:()=>$("selinvert").click()},
+    {t:"Seleziona tutto",k:"Ctrl+A",run:()=>doSelectAll("SELECT")},
+    {t:"Deseleziona tutto",k:"Alt+A",run:()=>doSelectAll("DESELECT")},
+    {t:"Inverti selezione",k:"Ctrl+I",run:()=>doSelectAll("INVERT")},
     {sep:1},
     {t:"Blocca modalit\u00e0 oggetto",disabled:true,why:"la Web UI non ha modalit\u00e0 di editing: le operazioni agiscono sempre sull'oggetto attivo"},
     {t:"Preferenze\u2026",k:"Ctrl+,",run:menuPreferences},
   ],
   render:[
-    {t:"Render immagine",k:"F12",run:()=>$("renderbtn").click()},
+    {t:"Render immagine",k:"F12",run:doRender},
     {t:"Render animazione",k:"Ctrl+F12",disabled:true,why:"la Web UI renderizza il frame corrente; nessun render di sequenza headless"},
     {t:"Render audio",disabled:true,why:"nessuna scena audio in questa Web UI"},
     {sep:1},
     {head:"Viste rapide (snapshot PNG)"},
-    {t:"Frontale",run:()=>menuSnapshot("front")},
-    {t:"Sopra",run:()=>menuSnapshot("top")},
-    {t:"Laterale",run:()=>menuSnapshot("right")},
-    {t:"Prospettiva",run:()=>menuSnapshot("persp")},
+    {t:"Frontale",run:()=>doSnapshot("front")},
+    {t:"Sopra",run:()=>doSnapshot("top")},
+    {t:"Laterale",run:()=>doSnapshot("right")},
+    {t:"Prospettiva",run:()=>doSnapshot("persp")},
     {sep:1},
-    {t:"Mostra ultimo render",k:"F11",run:()=>$("showrender").click()},
-    {t:"Torna alla vista 3D",run:()=>$("show3d").click()},
+    {t:"Mostra ultimo render",k:"F11",run:()=>showImg("/files/render.png")},
+    {t:"Torna alla vista 3D",run:show3D},
     {t:"Blocca interfaccia",disabled:true,why:"niente interfaccia da bloccare: il backend serializza gi\u00e0 i job"},
   ],
   window:[
@@ -2615,8 +2653,8 @@ const MENUS={
     {t:"Pannello Sezione (slice)",run:()=>{ const b=$("sectionbtn"); if(b) b.click(); }},
     {t:"Legenda gesti",run:()=>$("gesturebtn").click()},
     {sep:1},
-    {t:"Vista 3D",run:()=>$("show3d").click()},
-    {t:"Ultimo render",run:()=>$("showrender").click()},
+    {t:"Vista 3D",run:show3D},
+    {t:"Ultimo render",run:()=>showImg("/files/render.png")},
     {t:"Schermo intero",run:menuFullscreen},
     {t:"Salva screenshot viewport",run:menuSaveScreenshot},
     {t:"Console di sistema",run:toggleConsole},
