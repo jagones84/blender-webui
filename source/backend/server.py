@@ -144,6 +144,9 @@ MUTATING_OPS = {
 }
 PASSTHROUGH_OPS = MUTATING_OPS | {
     "state", "select", "select_all", "render", "snapshot",
+    # Render ▸ Render Animation (Ctrl-F12) and Render ▸ Render Audio:
+    # real bpy jobs like Render Image, but longer (a frame sequence).
+    "render_animation", "render_audio",
 }
 
 
@@ -188,6 +191,30 @@ class History:
 
     def counts(self):
         return {"undo": len(self.undo), "redo": len(self.redo)}
+
+    def snapshots(self, limit=10):
+        """The recent history snapshots with their timestamps, newest
+        first: File ▸ Recover… lists these and can restore any of them."""
+        out = []
+        for n in reversed(self.undo[-limit:]):
+            p = os.path.join(HISTORY_DIR, n)
+            try:
+                out.append({"name": n, "mtime": os.path.getmtime(p)})
+            except OSError:
+                pass
+        return out
+
+    def restore(self, name):
+        """File ▸ Recover…: reload a specific history snapshot. The current
+        state is pushed onto undo first, so a recovery stays undoable."""
+        path = os.path.join(HISTORY_DIR, os.path.basename(name or ""))
+        if not (name and os.path.isfile(path)):
+            return False
+        self.undo.append(self._snap())
+        self._trim()
+        shutil.copyfile(path, CURRENT)
+        self._save_index()
+        return True
 
     def push_before_mutation(self):
         if not os.path.exists(CURRENT):
@@ -447,7 +474,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(r)
         elif path == "/api/history":
             self.send_json({"ok": True, "history": HISTORY.counts(),
-                            "undo_list": HISTORY.undo[-10:]})
+                            "undo_list": HISTORY.undo[-10:],
+                            "snapshots": HISTORY.snapshots()})
         elif path == "/api/scenes":
             self.send_json({"ok": True, "scenes": list_scenes()})
         elif path == "/api/recent":
@@ -481,11 +509,25 @@ class Handler(BaseHTTPRequestHandler):
                 with open(logp) as f:
                     txt = f.read()[-4000:]
             self.send_bytes(txt.encode(), "text/plain; charset=utf-8")
+        elif path == "/api/anim":
+            # Render ▸ View Animation: the last really rendered PNG
+            # sequence (written by the render_animation job) + its fps.
+            ap = os.path.join(OUTPUTS, "anim", "info.json")
+            if os.path.isfile(ap):
+                with open(ap) as f:
+                    self.send_bytes(f.read().encode(), "application/json")
+            else:
+                self.send_json({"ok": False, "count": 0,
+                                "error": "nessuna animazione renderizzata"}, 404)
         elif path.startswith("/files/"):
             name = os.path.basename(path)
             allowed = {"current.glb": "current.glb", "render.png": "render.png",
                        "snapshot.png": "snapshot.png",
-                       "current.blend": "current.blend"}
+                       "current.blend": "current.blend",
+                       "scene_audio.wav": "scene_audio.wav"}
+            frame_ok = (path.startswith("/files/anim/")
+                        and name.startswith("frame_") and name.endswith(".png")
+                        and name[6:-4].isdigit())
             if name in allowed:
                 if name == "current.blend":
                     if os.path.isfile(CURRENT):
@@ -495,6 +537,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json({"ok": False, "error": "no scene"}, 404)
                 else:
                     self.serve_file(os.path.join(OUTPUTS, allowed[name]))
+            elif frame_ok:
+                self.serve_file(os.path.join(OUTPUTS, "anim", name))
             else:
                 self.send_json({"ok": False, "error": "forbidden"}, 403)
         elif path.startswith("/static/"):
@@ -591,6 +635,19 @@ class Handler(BaseHTTPRequestHandler):
                     r["history"] = HISTORY.counts()
                     self.send_json(r, 200 if r.get("ok") else 500)
                     return
+                if op == "restore_snapshot":
+                    # File ▸ Recupera…: reload a chosen history snapshot.
+                    name = params.get("name", "")
+                    if not HISTORY.restore(name):
+                        self.send_json({"ok": False, "error": "snapshot not found",
+                                        "history": HISTORY.counts()}, 404)
+                        return
+                    r = run_blender("export")
+                    r["op"] = op
+                    r["restored"] = name
+                    r["history"] = HISTORY.counts()
+                    self.send_json(r, 200 if r.get("ok") else 500)
+                    return
                 if op == "clear_recent":
                     try:
                         os.remove(RECENT_PATH)
@@ -645,8 +702,11 @@ class Handler(BaseHTTPRequestHandler):
                     # Explicit save of the working scene (not a mutation:
                     # no history snapshot is pushed).
                     r = run_blender("save", {})
-                elif op in ("render", "snapshot"):
-                    r = run_blender(op, params, timeout=900)
+                elif op in ("render", "snapshot", "render_animation",
+                            "render_audio"):
+                    # A frame sequence / audio mixdown runs longer than one
+                    # still: same worker, longer timeout.
+                    r = run_blender(op, params, timeout=3600)
                 elif op in PASSTHROUGH_OPS:
                     if op in MUTATING_OPS:
                         HISTORY.push_before_mutation()

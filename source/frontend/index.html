@@ -120,6 +120,28 @@ if("serviceWorker" in navigator){
   #glcanvas.checker{background:repeating-conic-gradient(#3a3a3a 0% 25%, #2c2c2c 0% 50%) 0 0/24px 24px}
   #glcanvas canvas{display:block;touch-action:none}
   #renderimg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#111;display:none;z-index:5}
+  /* Render ▸ Render Animation / View Animation (Ctrl-F12 / Ctrl-F11):
+     playback bar of the rendered PNG sequence. */
+  #animbar{display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:44px;z-index:12;
+    background:var(--glass);backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:999px;
+    padding:4px 10px;gap:8px;align-items:center;color:var(--txt);font-size:12px;white-space:nowrap;
+    max-width:calc(100% - 16px);overflow:hidden}
+  #animbar.on{display:flex}
+  #animbar button{background:var(--acc);border:none;color:#fff;border-radius:999px;padding:3px 10px;cursor:pointer;font-size:12px}
+  #animbar .afr{color:var(--dim)}
+  /* Workspaces not reproducible headless (Sculpting, UV, nodes, scripting):
+     an honest card, never a fake editor. */
+  #wsnote{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:13;
+    max-width:min(92vw,460px);background:var(--glass);backdrop-filter:blur(6px);border:1px solid var(--line);
+    border-radius:10px;padding:14px 16px;color:var(--txt);font-size:13px;line-height:1.5;text-align:center}
+  #wsnote.on{display:block}
+  #wsnote b{color:var(--acc2)}
+  /* Render ▸ Lock Interface: while a job runs with the lock ON the whole UI
+     is blocked (Blender frees the memory for the renderer instead). */
+  #lockoverlay{display:none;position:fixed;inset:0;z-index:200;background:rgba(20,20,20,.55);
+    align-items:center;justify-content:center;color:#fff;font-size:14px}
+  #lockoverlay.on{display:flex}
+  #lockoverlay .box{background:#2b2b2b;border:1px solid var(--line);border-radius:10px;padding:14px 20px}
   /* floating quick actions over the viewport */
   .quick{position:absolute;right:10px;top:10px;z-index:10;display:flex;flex-direction:column;gap:6px}
   .quick .iconbtn{background:var(--glass);backdrop-filter:blur(6px);width:34px;height:34px;border-radius:8px}
@@ -284,10 +306,13 @@ if("serviceWorker" in navigator){
     </div>
   </div>
   <div class="workspaces" id="wsbar">
-    <span class="ws on">Layout</span><span class="ws">Modeling</span><span class="ws">Sculpting</span>
-    <span class="ws">UV Editing</span><span class="ws">Shading</span><span class="ws">Animation</span>
-    <span class="ws">Rendering</span><span class="ws">Compositing</span><span class="ws">Geometry Nodes</span>
-    <span class="ws">Scripting</span>
+    <span class="ws on" data-ws="layout">Layout</span><span class="ws" data-ws="modeling">Modeling</span>
+    <span class="ws" data-ws="sculpting">Sculpting</span>
+    <span class="ws" data-ws="uv">UV Editing</span><span class="ws" data-ws="shading">Shading</span>
+    <span class="ws" data-ws="animation">Animation</span>
+    <span class="ws" data-ws="rendering">Rendering</span><span class="ws" data-ws="compositing">Compositing</span>
+    <span class="ws" data-ws="geometry">Geometry Nodes</span>
+    <span class="ws" data-ws="scripting">Scripting</span>
   </div>
 </header>
 <!-- One shared dropdown for all five top-bar menus; its items are built in
@@ -301,12 +326,16 @@ if("serviceWorker" in navigator){
   <pre id="consolelog">(nessun log)</pre>
 </div>
 
+<div id="lockoverlay"><div class="box">Interfaccia bloccata durante il render (Render ▸ Lock Interface)</div></div>
+
 <main id="stage">
   <nav class="toolbar" id="toolbar"></nav>
 
   <section id="viewport">
     <div id="glcanvas"></div>
     <img id="renderimg" alt="Ultimo render / snapshot">
+    <div id="animbar"><button id="animbtn" type="button">Play</button><span class="afr" id="animfr">—</span></div>
+    <div id="wsnote"></div>
     <div class="quick">
       <button class="iconbtn" id="fitbtn" title="Zoom to fit — ricentra sul modello"></button>
       <button class="iconbtn" id="fitselbtn" title="Inquadra la selezione"></button>
@@ -548,6 +577,13 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const $=id=>document.getElementById(id);
 let selected=null, busy=false, lastState=null;
+/* Render ▸ Lock Interface  (Blender: "lock interface during rendering in
+   favor of giving more memory to the renderer") and Edit ▸ Lock Object
+   Modes ("prevents selecting objects that are in a different mode").
+   Both are REAL toggles here, not decoration. */
+let lockInterface=false, lockObjectModes=false;
+/* Render ▸ Render Animation / View Animation: the last rendered sequence. */
+let animFrames=[], animFps=24, animIdx=0, animTimer=null;
 /* Box di selezione nel viewport: SOLO su selezione esplicita da Outliner
    (fix 2026-12-17). Prima compariva gia' al caricamento intorno a TUTTO
    il modello (active di default del backend) e John lo confondeva col
@@ -1121,7 +1157,17 @@ renderer.domElement.addEventListener("pointerup",e=>{
   if(!hit) return;
   let n=hit.object;
   while(n && !(n.name && (lastState.objects||[]).some(o=>o.name===n.name))) n=n.parent;
-  if(n && n.name){ selected=n.name; selBoxExplicit=false; const o=lastState.objects.find(x=>x.name===selected);
+  if(n && n.name){
+    if(lockObjectModes){
+      const act=(lastState&&lastState.active)||null;
+      const at=(lastState.objects||[]).find(o=>o.name===act);
+      const ht=(lastState.objects||[]).find(o=>o.name===n.name);
+      if(at && ht && at.type!==ht.type){
+        setStatus("Lock Object Modes: «"+n.name+"» e' un "+ht.type+" diverso dall'attivo ("+at.type+") — selezione bloccata","err");
+        return;
+      }
+    }
+    selected=n.name; selBoxExplicit=false; const o=lastState.objects.find(x=>x.name===selected);
     if(o) fillProps(o); applyState({state:lastState,history:lastHistory}); selectRemote(selected); updateSelBox(); }
 });
 
@@ -2103,6 +2149,14 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get meshCount(){return window.__bwuiMeshCount||0;},
   get activeTool(){return activeTool;}, setActiveTool,
   get selectedName(){return selected;},
+  /* Menus-real test hooks: workspaces, animation sequence, locks. */
+  get workspace(){return document.body.dataset.ws||"layout";},
+  setWorkspace:applyWorkspace,
+  get animCount(){return animFrames.length;},
+  get animFps(){return animFps;},
+  get lockInterface(){return lockInterface;},
+  get lockObjectModes(){return lockObjectModes;},
+  toggleLockInterface, toggleLockObjectModes,
   get tc(){return tc;}, get tcMode(){return tc.getMode();},
   get tcR(){return tcR;}, get tcRMode(){return tcR.getMode();},
   get tcRAttached(){return tcR.object?tcR.object.name:null;},
@@ -2224,6 +2278,7 @@ function setBusy(b){
      is not working, clear the flag and re-read the scene. */
   if(b && !busyTimer) busyTimer=setInterval(probeBusy,5000);
   else if(!b && busyTimer){ clearInterval(busyTimer); busyTimer=null; }
+  applyLock();   // Render ▸ Lock Interface: block the UI while busy if ON
 }
 async function probeBusy(){
   if(!busy) return;
@@ -2634,13 +2689,145 @@ function toggleStatusBar(){
   s.style.display=hide?"none":"";
   if(!hide) setStatus("Barra di stato mostrata","ok"); }
 
+/* ---------------------- Render ▸ Render Animation / View Animation ----
+   Blender: Render Animation (Ctrl-F12) renders the active scene's whole
+   animation, View Animation (Ctrl-F11) plays the result. The Web UI
+   renders a bounded PNG sequence and plays it in the viewport. */
+async function doRenderAnimation(){
+  setBusy(true); setStatus("Blender sta lavorando: render animazione …");
+  try{
+    const j=await api("render_animation",renderParams(),3600000);
+    animFrames=(j.frames||[]).map(f=>"/files/anim/"+f);
+    animFps=j.fps||24; animIdx=0;
+    const range=(j.frame_start+"-"+j.frame_end);
+    $("renderinfo").textContent="Animazione: "+(j.engine||"")+" · "+(j.device_type||"")+
+      " · "+(j.resolution||[]).join("×")+" · frame "+range+" ("+j.count+" png)";
+    setStatus("Render animazione: "+j.count+" frame ("+range+")"+
+      (j.clamped?(" — limitato a "+j.max_frames+" frame"):""),"ok");
+    applyWorkspace("rendering");
+    animPlay();
+  }catch(e){ /* api() ha gia' riportato l'errore nello status */ }
+  finally{ setBusy(false); }
+}
+function animShow(){
+  if(!animFrames.length) return;
+  $("renderimg").src=animFrames[animIdx]+"?n="+animFrames.length;
+  $("renderimg").style.display="block";
+  $("showrender").classList.add("on"); $("show3d").classList.remove("on");
+  $("animfr").textContent=(animIdx+1)+" / "+animFrames.length+" · "+animFps+" fps";
+}
+function animPlay(){
+  if(!animFrames.length){
+    setStatus("View Animation: nessuna animazione renderizzata — usa Render ▸ Render animazione","err"); return; }
+  $("animbar").classList.add("on"); $("animbtn").textContent="Pausa";
+  animStop(true); animShow();
+  animTimer=setInterval(()=>{ animIdx=(animIdx+1)%animFrames.length; animShow(); },
+                        Math.max(30, Math.round(1000/animFps)));
+}
+function animStop(keepBtn){
+  if(animTimer){ clearInterval(animTimer); animTimer=null; }
+  if(!keepBtn) $("animbtn").textContent="Play";
+}
+$("animbtn").onclick=()=>{ if(animTimer) animStop(); else animPlay(); };
+async function animLoadSaved(){
+  try{
+    const j=await (await fetch("/api/anim")).json();
+    if(j && j.frames && j.frames.length){
+      animFrames=j.frames.map(f=>"/files/anim/"+f); animFps=j.fps||24;
+      $("animbar").classList.add("on"); $("animfr").textContent="0 / "+animFrames.length+" · "+animFps+" fps";
+    }
+  }catch(e){}
+}
+async function renderAudio(){
+  setBusy(true); setStatus("Blender sta lavorando: mixdown audio …");
+  try{
+    const j=await api("render_audio",{},900000);
+    setStatus("Render audio: scritto "+(j.file||"scene_audio.wav")+" (outputs/)","ok");
+    menuDownload("/files/scene_audio.wav","scene_audio.wav");
+  }catch(e){ setStatus("Render audio: nessun audio da mixare nella scena","err"); }
+  finally{ setBusy(false); }
+}
+/* ------------------------------- File ▸ Recupera… (recover a snapshot) --
+   Blender's Recover restores the last session. The Web UI keeps REAL
+   history snapshots (data/history): list them and restore one. */
+async function recoverItems(){
+  let items=[];
+  try{
+    const j=await (await fetch("/api/history")).json();
+    items=(j.snapshots||[]).map(s=>({
+      t:"Recupera "+new Date((s.mtime||0)*1000).toLocaleTimeString()+" · "+s.name,
+      run:()=>recoverSnapshot(s.name)}));
+  }catch(e){}
+  if(!items.length)
+    items=[{t:"Nessun punto di recupero disponibile",disabled:true,
+            why:"cronologia vuota: nessuna modifica registrata da recuperare"}];
+  return items;
+}
+async function recoverSnapshot(name){
+  if(!confirm("Recuperare lo stato «"+name+"»? Lo stato attuale resta annullabile (Ctrl+Z).")) return;
+  try{ const j=await api("restore_snapshot",{name}); afterMutation(j,true);
+    setStatus("Recuperato: "+name,"ok");
+  }catch(e){}
+}
+/* --------------------------------------------- Render ▸ Lock Interface --
+   Blender: "lock interface during rendering in favor of giving more memory
+   to the renderer". Real here too: with the lock ON the whole UI is
+   blocked while a job runs. */
+function applyLock(){ $("lockoverlay").classList.toggle("on",!!(lockInterface&&busy)); }
+function toggleLockInterface(){
+  lockInterface=!lockInterface; applyLock();
+  setStatus("Lock Interface "+(lockInterface?"ON":"OFF")+
+    (lockInterface?" — l'interfaccia si blocca mentre Blender lavora":""),"ok");
+}
+/* ----------------------------------------- Edit ▸ Lock Object Modes -----
+   Blender: "prevents selecting objects that are in a different mode". The
+   Web UI has no modes, so the honest analogue is: never select an object
+   of a different TYPE than the active one. */
+function toggleLockObjectModes(){
+  lockObjectModes=!lockObjectModes;
+  setStatus("Lock Object Modes "+(lockObjectModes?"ON":"OFF")+
+    (lockObjectModes?" — selezione limitata al tipo dell'oggetto attivo":""),"ok");
+}
+/* ------------------------------------------------------------ workspaces --
+   Blender workspaces are predefined window layouts. Each tab really changes
+   the UI (panels/controls shown); the editors we cannot reproduce headless
+   say so honestly instead of faking one. Reference: Blender manual,
+   Interface ▸ Window System ▸ Workspaces. */
+const WORKSPACES={
+  layout:{drawer:null, note:""},
+  modeling:{drawer:true, note:""},
+  shading:{drawer:true, note:""},
+  animation:{drawer:false, note:""},
+  rendering:{drawer:true, render:true, note:""},
+  sculpting:{note:"Workspace <b>Sculpting</b>: la scultura e' un editor interattivo in tempo reale — non riproducibile da questa Web UI headless (l'anteprima 3D resta navigabile)."},
+  uv:{note:"Workspace <b>UV Editing</b>: editor 2D interattivo non riprodotto; i materiali si modificano dal pannello Properties."},
+  compositing:{note:"Workspace <b>Compositing</b>: editor a nodi interattivo non riprodotto in questa Web UI."},
+  geometry:{note:"Workspace <b>Geometry Nodes</b>: editor a nodi interattivo non riprodotto in questa Web UI."},
+  scripting:{note:"Workspace <b>Scripting</b>: l'editor di testo/Python non e' esposto; le azioni sono le op dell'API."},
+};
+function applyWorkspace(name){
+  const w=WORKSPACES[name]||WORKSPACES.layout;
+  document.body.dataset.ws=name;
+  document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.toggle("on",x.dataset.ws===name));
+  const n=$("wsnote");
+  if(w.note){ n.innerHTML=w.note; n.classList.add("on"); } else { n.innerHTML=""; n.classList.remove("on"); }
+  const sp=$("sidepanel");
+  if(w.drawer===true && !sp.classList.contains("open")) sp.classList.add("open");
+  if(w.drawer===false && sp.classList.contains("open")) sp.classList.remove("open");
+  if(name==="modeling"){ const p=$("props"); if(p&&p.scrollTo) p.scrollTo(0,0); }
+  if(name==="shading"){ const m=$("mcolor"); if(m&&m.scrollIntoView) m.scrollIntoView({block:"center"}); }
+  if(w.render) showImg("/files/render.png");
+  setStatus("Workspace: "+name.charAt(0).toUpperCase()+name.slice(1),"ok");
+}
+document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>applyWorkspace(w.dataset.ws));
+
 const MENUS={
   file:[
     {t:"Nuovo",k:"Ctrl+N",run:menuNewScene},
     {t:"Apri scena\u2026",k:"Ctrl+O",run:openSelectedScene},
     {t:"Apri recente\u2026",k:"Shift+Ctrl+O",sub:recentItems},
     {t:"Ripristina (Revert)",run:menuRevert},
-    {t:"Recupera\u2026",disabled:true,why:"nessun auto-save / crash recovery headless: non c'\u00e8 una sessione da recuperare"},
+    {t:"Recupera\u2026",sub:recoverItems},
     {sep:1},
     {t:"Salva",k:"Ctrl+S",run:doSave},
     {t:"Salva con nome\u2026",k:"Shift+Ctrl+S",run:menuSaveAs},
@@ -2667,13 +2854,13 @@ const MENUS={
     {t:"Deseleziona tutto",k:"Alt+A",run:()=>doSelectAll("DESELECT")},
     {t:"Inverti selezione",k:"Ctrl+I",run:()=>doSelectAll("INVERT")},
     {sep:1},
-    {t:"Blocca modalit\u00e0 oggetto",disabled:true,why:"la Web UI non ha modalit\u00e0 di editing: le operazioni agiscono sempre sull'oggetto attivo"},
+    {t:"Blocca modalit\u00e0 oggetto",toggle:()=>lockObjectModes,run:toggleLockObjectModes},
     {t:"Preferenze\u2026",k:"Ctrl+,",run:menuPreferences},
   ],
   render:[
     {t:"Render immagine",k:"F12",run:doRender},
-    {t:"Render animazione",k:"Ctrl+F12",disabled:true,why:"la Web UI renderizza il frame corrente; nessun render di sequenza headless"},
-    {t:"Render audio",disabled:true,why:"nessuna scena audio in questa Web UI"},
+    {t:"Render animazione",k:"Ctrl+F12",run:doRenderAnimation},
+    {t:"Render audio",run:renderAudio},
     {sep:1},
     {head:"Viste rapide (snapshot PNG)"},
     {t:"Frontale",run:()=>doSnapshot("front")},
@@ -2682,8 +2869,9 @@ const MENUS={
     {t:"Prospettiva",run:()=>doSnapshot("persp")},
     {sep:1},
     {t:"Mostra ultimo render",k:"F11",run:()=>showImg("/files/render.png")},
+    {t:"Vista animazione",k:"Ctrl+F11",run:animPlay},
     {t:"Torna alla vista 3D",run:show3D},
-    {t:"Blocca interfaccia",disabled:true,why:"niente interfaccia da bloccare: il backend serializza gi\u00e0 i job"},
+    {t:"Blocca interfaccia",toggle:()=>lockInterface,run:toggleLockInterface},
   ],
   window:[
     {t:"Mostra/nascondi pannelli",run:togglePanels},
@@ -2760,7 +2948,9 @@ function menuAppend(items){
     if(it.sep){ const s=document.createElement("div"); s.className="msep"; menuDrop.append(s); return; }
     if(it.head){ const h=document.createElement("div"); h.className="mhead"; h.textContent=it.head; menuDrop.append(h); return; }
     const b=document.createElement("button"); b.type="button"; b.className="mi";
-    const l=document.createElement("span"); l.textContent=it.t; b.append(l);
+    const l=document.createElement("span");
+    l.textContent=it.t+(it.toggle && it.toggle() ? " \u2713" : "");
+    b.append(l);
     if(it.k){ const k=document.createElement("span"); k.className="k"; k.textContent=it.k; b.append(k); }
     /* stopPropagation matters: a submenu replaces menuDrop's children while
        the click is still bubbling, so by the time document sees it the
@@ -2808,10 +2998,10 @@ document.addEventListener("click",(e)=>{
   const path=(e.composedPath && e.composedPath()) || [];
   if(!path.includes(menuDrop) && !menuDrop.contains(e.target)) closeMenu(); });
 document.addEventListener("keydown",(e)=>{ if(e.key==="Escape") closeMenu(); });
-document.querySelectorAll("#wsbar .ws").forEach(w=>w.onclick=()=>{
-  document.querySelectorAll("#wsbar .ws").forEach(x=>x.classList.remove("on")); w.classList.add("on"); });
+/* workspace tabs are wired by applyWorkspace() above (real layouts). */
 
 setUndoRedo();
+animLoadSaved();
 loadScenes(); loadState().then(()=>loadGLB(true));
 </script>
 </body>

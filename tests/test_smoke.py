@@ -154,6 +154,40 @@ class LayoutTest(unittest.TestCase):
             srv = f.read()
         self.assertIn('"/sw.js"', srv)
 
+    def test_v10_menus_real_contract(self):
+        """The entries that used to be disabled are REAL now (references-first:
+        Blender 5.3 manual, Interface ▸ Window System ▸ Topbar / Workspaces):
+        Render Animation, Render Audio, View Animation, Lock Interface,
+        Lock Object Modes, Recover…, and the workspace tabs."""
+        with open(os.path.join(ROOT, "source/frontend/index.html")) as f:
+            html = f.read()
+        for needle in ("doRenderAnimation", "render_animation", "render_audio",
+                       "animPlay", "animLoadSaved",
+                       "toggleLockInterface", "toggleLockObjectModes", "recoverItems",
+                       "restore_snapshot", "applyWorkspace", "WORKSPACES", "data-ws=",
+                       'id="animbar"', 'id="lockoverlay"', 'id="wsnote"'):
+            self.assertIn(needle, html)
+        # the former placeholders are wired to real handlers, not disabled
+        for wired in ('{t:"Render animazione",k:"Ctrl+F12",run:doRenderAnimation}',
+                      '{t:"Render audio",run:renderAudio}',
+                      '{t:"Vista animazione",k:"Ctrl+F11",run:animPlay}',
+                      '{t:"Blocca interfaccia",toggle:()=>lockInterface,run:toggleLockInterface}',
+                      '{t:"Blocca modalit\\u00e0 oggetto",toggle:()=>lockObjectModes,run:toggleLockObjectModes}',
+                      '{t:"Recupera\\u2026",sub:recoverItems},'):
+            self.assertIn(wired, html)
+        with open(os.path.join(ROOT, "source", "backend", "server.py")) as f:
+            srv = f.read()
+        self.assertIn("render_animation", srv)
+        self.assertIn("/api/anim", srv)
+        self.assertIn("restore_snapshot", srv)
+        self.assertIn("def snapshots", srv)
+        with open(os.path.join(ROOT, "source", "backend", "blender_op.py")) as f:
+            bop = f.read()
+        self.assertIn("def do_render_animation", bop)
+        self.assertIn("def do_render_audio", bop)
+        self.assertIn("ANIM_MAX_FRAMES", bop)
+        self.assertIn("frame_start", bop)
+
     def test_gitignore_covers_runtime(self):
         with open(os.path.join(ROOT, ".gitignore")) as f:
             gi = f.read()

@@ -262,6 +262,24 @@ async def main():
         await check("Edit", "Deseleziona tutto", kind="job")
         await check("Edit", "Inverti selezione", kind="job")
         await check("Edit", "Preferenze", f"{S}.includes('Preferenze')")
+        # Edit ▸ Lock Object Modes: real toggle (Blender: prevents selecting
+        # objects in a different mode -> different TYPE here).
+        await check("Edit", "Blocca modalità oggetto",
+                    "window.__bwui.lockObjectModes === true")
+        await check("Edit", "Blocca modalità oggetto",
+                    "window.__bwui.lockObjectModes === false")
+        # Workspaces: the tabs really switch the layout (Blender manual,
+        # Interface ▸ Window System ▸ Workspaces).
+        ws_ok = True
+        for w in ("modeling", "rendering", "sculpting", "layout"):
+            await c.eval("window.__bwui.setWorkspace(%s)" % json.dumps(w))
+            await asyncio.sleep(0.3)
+            got = await c.eval("window.__bwui.workspace")
+            note = await c.eval("document.querySelector('#wsnote').classList.contains('on')")
+            want_note = w in ("sculpting",)
+            ws_ok = ws_ok and got == w and note == want_note
+        E.report("Workspaces switch the layout (and say so honestly)", bool(ws_ok),
+                 f"last={await c.eval('window.__bwui.workspace')}")
         # ------------------------------ Render ------------------------------
         await check("Render", "Render immagine", kind="job", timeout=1200)
         for v in ("Frontale", "Sopra", "Laterale", "Prospettiva"):
@@ -270,6 +288,19 @@ async def main():
                     "document.querySelector('#renderimg').style.display === 'block'")
         await check("Render", "Torna alla vista 3D",
                     "document.querySelector('#renderimg').style.display === 'none'")
+        # Render ▸ Render Animation / View Animation / Render Audio /
+        # Lock Interface are REAL now (references-first: Blender 5.3 manual,
+        # Interface ▸ Window System ▸ Topbar ▸ Render Menu).
+        await check("Render", "Render animazione",
+                    "window.__bwui.animCount > 0 && "
+                    "document.querySelector('#animbar').classList.contains('on')",
+                    kind="job", timeout=1800)
+        await check("Render", "Vista animazione",
+                    "document.querySelector('#animbar').classList.contains('on')")
+        await check("Render", "Blocca interfaccia",
+                    "window.__bwui.lockInterface === true")
+        await check("Render", "Blocca interfaccia",
+                    "window.__bwui.lockInterface === false")
         # ------------------------------ Window ------------------------------
         await check("Window", "Mostra/nascondi pannelli",
                     "document.querySelector('#sidepanel').classList.contains('open') !== window.__pre.side")
@@ -314,6 +345,14 @@ async def main():
                  and sub[0]["label"].startswith("\u25c2")
                  and not any("Nessuna scena recente" in l for l in labels)
                  and len(labels) > 2, f"vis={vis} {labels[:4]}")
+        await c.eval("document.body.click()")
+        sub, vis = await submenu("File", "Recupera")
+        E.report("File > Recupera…: submenu stays open, history points hittable",
+                 bool(sub) and bool(vis) and vis["on"] and vis["n"] > 0
+                 and vis["hits"] == vis["n"]
+                 and (any(not s["disabled"] for s in sub)
+                      or any("Nessun punto" in s["label"] for s in sub)),
+                 f"vis={vis} {[s['label'] for s in (sub or [])][:3]}")
         await c.eval("document.body.click()")
         sub, vis = await submenu("Edit", "Cronologia annulla")
         E.report("Edit > Cronologia annulla: submenu stays open, undo steps hittable",
