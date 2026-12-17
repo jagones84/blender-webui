@@ -42,6 +42,27 @@ PHOTO_JOBS = os.path.join(DATA, "photo_jobs")
 PHOTO_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 PHOTO_MAX_BYTES = 25 * 1024 * 1024
 CURRENT = os.path.join(DATA, "current.blend")
+# Which scene the working scene came from (fix 2026-12-17): the UI scene
+# selector must show the scene REALLY loaded, but the working file is
+# always data/current.blend, so the origin scene id is persisted here on
+# every open_scene/upload and exposed as "current_scene" in /api/state.
+CURRENT_SCENE_PATH = os.path.join(DATA, "current_scene.txt")
+
+
+def read_current_scene():
+    try:
+        with open(CURRENT_SCENE_PATH) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def write_current_scene(rel):
+    try:
+        with open(CURRENT_SCENE_PATH, "w") as f:
+            f.write(rel or "")
+    except OSError:
+        pass
 OP_SCRIPT = os.path.join(ROOT, "source", "backend", "blender_op.py")
 DEFAULT_SCENE = os.path.join(EXAMPLES, "osprey.blend")
 HISTORY_DIR = os.path.join(DATA, "history")
@@ -347,6 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     r = run_blender("state")
             r["history"] = HISTORY.counts()
+            r["current_scene"] = read_current_scene()
             self.send_json(r)
         elif path == "/api/history":
             self.send_json({"ok": True, "history": HISTORY.counts()})
@@ -418,6 +440,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     r = run_blender("import_file", {"path": dest})
             r["uploaded"] = name
+            if r.get("ok"):
+                write_current_scene(name)
             r["history"] = HISTORY.counts()
             self.send_json(r, 200 if r.get("ok") else 500)
             return
@@ -479,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                         if os.path.exists(DEFAULT_SCENE):
                             shutil.copyfile(DEFAULT_SCENE, CURRENT)
                         r = run_blender("import_file", {"path": full})
+                    if r.get("ok"):
+                        write_current_scene(rel)
                 elif op == "save_copy":
                     name = os.path.basename(params.get("name", "scene_copy.blend"))
                     if not name.endswith(".blend"):
