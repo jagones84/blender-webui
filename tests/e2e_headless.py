@@ -646,6 +646,17 @@ async def main():
         # click right, then 7/7 wrong) and a right click shifted/zoomed the
         # view. Measured with frontmost-point raycast + camera position.
         await c.eval("window.__setActiveTool('select')")
+        cam_pos = "window.__bwui.camera3.position.toArray()"
+        # Wait for OrbitControls' damping to settle: the earlier gesture tests
+        # leave the camera gliding, and a moving camera makes any pre-computed
+        # screen point stale (that is what made the first run of this test
+        # report misses).
+        for _ in range(40):
+            a = await c.eval(cam_pos)
+            await asyncio.sleep(0.3)
+            b = await c.eval(cam_pos)
+            if max(abs(x - y) for x, y in zip(a, b)) < 1e-6:
+                break
         F = """(() => { const b=window.__bwui,THREE=b.THREE,cam=b.camera3;
           const cv=document.querySelector('canvas'), r=cv.getBoundingClientRect();
           const ray=new THREE.Raycaster(); const names=new Set();
@@ -661,9 +672,12 @@ async def main():
             if(n&&names.has(n.name)&&!found[n.name]) found[n.name]={x,y}; } }
           return found; })()"""
         front = await c.eval(F) or {}
-        cam_pos = "window.__bwui.camera3.position.toArray()"
         hits_ok, tried = 0, 0
-        for nm, pt in list(front.items())[:6]:
+        for nm in list(front.keys())[:6]:
+            fresh = await c.eval(F) or {}     # point for THIS click, current view
+            if nm not in fresh:
+                continue
+            pt = fresh[nm]
             before = await c.eval("window.__bwui.selectedName")
             if nm == before:
                 continue
