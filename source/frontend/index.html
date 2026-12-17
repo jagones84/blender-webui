@@ -272,7 +272,7 @@ if("serviceWorker" in navigator){
       <button class="iconbtn on" id="show3d" title="Vista 3D"></button>
       <button class="iconbtn" id="gesturebtn" title="Gesti touch / mouse"></button>
     </div>
-    <div id="gesturehelp"><b>Gesti</b> · 1 dito: <b>ruota</b> (attorno al punto toccato) ·
+    <div id="gesturehelp"><b>Gesti</b> · 1 dito: <b>ruota</b> ·
       2 dita: <b>sposta</b> · pinch: <b>zoom</b><br>
       Mouse: sinistro ruota · destro sposta · rotella zoom
       <button class="iconbtn ghx" id="gestureclose" title="Chiudi legenda"></button>
@@ -695,11 +695,13 @@ function syncGizmo(){
   if(tcOnClip&&clipAnchorRef){
     if(tc.object!==clipAnchorRef) tc.attach(clipAnchorRef);
     if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
+    if(tc.space!=="local") tc.setSpace("local");   // Z locale = normale del piano (la freccia): trascini LUNGO la normale
     return;
   }
   const node=selected?nodeByName[selected]:null;
   const mode=GIZMO_MODES[activeTool];
   if(node&&mode){
+    if(tc.space!=="world") tc.setSpace("world");   // oggetti: spazio world come sempre
     if(tc.object!==node) tc.attach(node);
     if(tc.getMode()!==mode) tc.setMode(mode);
   }else if(tc.object) tc.detach();
@@ -901,9 +903,9 @@ function pickPoint(e){
   const hits=ray.intersectObject(model,true);
   return hits.length?hits[0]:null;
 }
-/* Puntatori attivi: il retarget raycast vale SOLO per il tocco singolo.
-   Col secondo dito (pan/pinch a due dita) il target NON deve muoversi:
-   in v3 scattava a ogni pointerdown e il pan ruotava/driftava. */
+/* Puntatori attivi: traccia solo quanti dita sono giu (il secondo dito
+   annulla tap-select e retarget: il gesto diventa pan/pinch di
+   OrbitControls). Nessun retarget a un dito: vedi il pointerdown sotto. */
 const activePointers=new Set(); let gestureMulti=false;
 renderer.domElement.addEventListener("pointerdown",e=>{
   activePointers.add(e.pointerId);
@@ -911,8 +913,11 @@ renderer.domElement.addEventListener("pointerdown",e=>{
   if(tc.dragging) return;                    // il drag e' del gizmo, non dell'orbita
   if(activeTool==="annotate"||activeTool==="measure") return;  // niente retarget/select: il gesto e' dello strumento
   downPos=[e.clientX,e.clientY];
-  const hit=pickPoint(e);
-  if(hit) desiredTarget=hit.point.clone();   // 1 dito: ruota attorno al punto toccato
+  /* NIENTE retarget del target col dito singolo (requisito John
+     2026-12-17): un dito = SOLO rotazione attorno al target corrente,
+     il target NON si sposta/decentra. Prima il target scattava sul punto
+     toccato e l immagine si decentrava a ogni drag. Due dita =
+     DOLLY_PAN di OrbitControls (pan + pinch): li il target si muove. */
 });
 renderer.domElement.addEventListener("pointercancel",e=>{ activePointers.delete(e.pointerId); });
 renderer.domElement.addEventListener("pointerup",e=>{
@@ -1263,6 +1268,7 @@ function focusClipGizmo(){
   tcOnClip=true;
   if(tc.object!==clipAnchor) tc.attach(clipAnchor);
   if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
+  if(tc.space!=="local") tc.setSpace("local");
 }
 function setClipTcMode(m){
   clipTcMode=m;
