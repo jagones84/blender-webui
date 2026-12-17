@@ -63,6 +63,49 @@ def write_current_scene(rel):
             f.write(rel or "")
     except OSError:
         pass
+
+
+# Recently used scenes, newest first (File > Open Recent). Runtime data,
+# persisted next to the working scene; the list is what the server really
+# opened, never a guess.
+RECENT_PATH = os.path.join(DATA, "recent.json")
+RECENT_MAX = 8
+
+
+def read_recent():
+    try:
+        with open(RECENT_PATH) as f:
+            data = json.load(f)
+        return [r for r in data.get("recent", []) if isinstance(r, str)]
+    except (OSError, ValueError):
+        return []
+
+
+def push_recent(rel):
+    """Record a scene as recently opened (newest first, deduplicated)."""
+    if not rel:
+        return
+    lst = [r for r in read_recent() if r != rel]
+    lst.insert(0, rel)
+    try:
+        with open(RECENT_PATH, "w") as f:
+            json.dump({"recent": lst[:RECENT_MAX]}, f)
+    except OSError:
+        pass
+
+
+def next_incremental_name():
+    """Blender's Save Incremental name: <current scene stem>_NNN.blend with
+    the first free number, or scene_NNN.blend for a scene with no origin."""
+    cur = read_current_scene() or ""
+    stem = os.path.splitext(os.path.basename(cur))[0] or "scene"
+    n = 1
+    while True:
+        name = "%s_%03d.blend" % (stem, n)
+        if not os.path.exists(os.path.join(USER_SCENES, name)):
+            return name
+        n += 1
+
 OP_SCRIPT = os.path.join(ROOT, "source", "backend", "blender_op.py")
 DEFAULT_SCENE = os.path.join(EXAMPLES, "osprey.blend")
 HISTORY_DIR = os.path.join(DATA, "history")
@@ -97,6 +140,7 @@ MUTATING_OPS = {
     "set_color", "set_material", "add_modifier", "apply_modifier",
     "remove_modifier", "set_visibility", "isolate", "show_all",
     "set_world", "set_render_settings", "import_file", "open_scene",
+    "new_scene", "batch_rename",
 }
 PASSTHROUGH_OPS = MUTATING_OPS | {
     "state", "select", "select_all", "render", "snapshot",
@@ -244,6 +288,11 @@ def ensure_runtime():
         os.makedirs(d, exist_ok=True)
     if not os.path.exists(CURRENT) and os.path.exists(DEFAULT_SCENE):
         shutil.copyfile(DEFAULT_SCENE, CURRENT)
+        # Record the seeded origin: on a fresh install the working scene IS
+        # the example scene, so the UI selector must show it instead of
+        # "Nuova scena" and File ▸ Apri scena must have something to open
+        # (bug found by the 2026-12-18 live menu probe on a fresh instance).
+        write_current_scene(os.path.relpath(DEFAULT_SCENE, EXAMPLES))
 
 
 def run_blender(op, params=None, timeout=180):
@@ -397,9 +446,12 @@ class Handler(BaseHTTPRequestHandler):
                     r["state"] = dict(r["state"], glb_version=v)
             self.send_json(r)
         elif path == "/api/history":
-            self.send_json({"ok": True, "history": HISTORY.counts()})
+            self.send_json({"ok": True, "history": HISTORY.counts(),
+                            "undo_list": HISTORY.undo[-10:]})
         elif path == "/api/scenes":
             self.send_json({"ok": True, "scenes": list_scenes()})
+        elif path == "/api/recent":
+            self.send_json({"ok": True, "recent": read_recent()})
         elif path == "/api/photo_jobs":
             self.send_json({"ok": True, "jobs": list_photo_jobs()})
         elif path.startswith("/api/photo_jobs/"):
@@ -518,16 +570,33 @@ class Handler(BaseHTTPRequestHandler):
         params = job.get("params", {})
         with LOCK:
             try:
-                if op in ("undo", "redo"):
-                    fn = HISTORY.undo_once if op == "undo" else HISTORY.redo_once
-                    if not fn():
-                        self.send_json({"ok": False, "error": "nothing to %s" % op,
+                if op in ("undo", "redo", "undo_to"):
+                    steps = 1
+                    if op == "undo_to":
+                        try:
+                            steps = max(1, int(params.get("steps", 1)))
+                        except (TypeError, ValueError):
+                            steps = 1
+                    done = 0
+                    fn = HISTORY.undo_once if op in ("undo", "undo_to") else HISTORY.redo_once
+                    while done < steps and fn():
+                        done += 1
+                    if not done:
+                        self.send_json({"ok": False, "error": "nothing to undo",
                                         "history": HISTORY.counts()}, 400)
                         return
                     r = run_blender("export")
                     r["op"] = op
+                    r["steps"] = done
                     r["history"] = HISTORY.counts()
                     self.send_json(r, 200 if r.get("ok") else 500)
+                    return
+                if op == "clear_recent":
+                    try:
+                        os.remove(RECENT_PATH)
+                    except OSError:
+                        pass
+                    self.send_json({"ok": True, "op": op, "recent": []})
                     return
                 if op == "open_scene":
                     rel = params.get("scene", "")
@@ -544,6 +613,29 @@ class Handler(BaseHTTPRequestHandler):
                         r = run_blender("import_file", {"path": full})
                     if r.get("ok"):
                         write_current_scene(rel)
+                        push_recent(rel)
+                elif op == "new_scene":
+                    # File > New: startup scene; it has no origin file, so
+                    # the scene selector shows "Nuova scena (non salvata)".
+                    HISTORY.push_before_mutation()
+                    r = run_blender("new_scene", {})
+                    if r.get("ok"):
+                        write_current_scene(None)
+                elif op in ("save_as", "save_incremental"):
+                    if op == "save_incremental":
+                        name = next_incremental_name()
+                    else:
+                        name = os.path.basename(params.get("name", "scene.blend"))
+                        if not name.endswith(".blend"):
+                            name += ".blend"
+                    r = run_blender("save_copy", {"path": os.path.join(USER_SCENES, name)})
+                    if r.get("ok"):
+                        # Save As / Save Incremental switch the working
+                        # scene to the new file, like Blender does.
+                        rel = "user/" + name
+                        write_current_scene(rel)
+                        push_recent(rel)
+                        r["scene"] = rel
                 elif op == "save_copy":
                     name = os.path.basename(params.get("name", "scene_copy.blend"))
                     if not name.endswith(".blend"):

@@ -659,6 +659,26 @@ def main():
             bpy.ops.wm.save_as_mainfile(filepath=p["path"])
             result["saved"] = p["path"]
             bpy.ops.wm.open_mainfile(filepath=current_blend)
+        elif op == "new_scene":
+            # File > New (Ctrl+N): load the startup file, exactly like
+            # Blender's New. The working file stays data/current.blend.
+            bpy.ops.wm.read_homefile()
+            changed = True
+        elif op == "batch_rename":
+            # Edit > Batch Rename: plain find/replace over every object
+            # name. Blender's own Batch Rename has more modes; this is the
+            # honest, reproducible subset (no fake modes in the UI).
+            find = p.get("find", "")
+            if not find:
+                raise ValueError("batch_rename needs a non-empty 'find'")
+            repl = p.get("replace", "")
+            renamed = 0
+            for o in list(bpy.data.objects):
+                if find in o.name:
+                    o.name = o.name.replace(find, repl)
+                    renamed += 1
+            result["renamed"] = renamed
+            changed = True
         elif op == "save":
             # Explicit Save (header "Salva" button / File menu): persist the
             # working scene to data/current.blend and confirm with a

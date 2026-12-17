@@ -44,9 +44,16 @@ lavoro.
 - **File**: apri/importa (`.blend`, `.glb`, `.obj`, `.stl`), upload, Salva,
   Salva copia, download `.glb`/`.blend`, Undo/Redo lato server.
 - **Barra menu** (File / Edit / Render / Window / Help): dropdown reali con
-  le voci di Blender. Ogni voce riproducibile esegue la stessa azione del
-  pulsante corrispondente (no logica duplicata); le altre sono disabilitate
-  col motivo nel tooltip — nessun pulsante finto.
+  le voci di Blender, non un mock. Funzionano davvero — Nuovo, Apri scena,
+  Apri recente, Ripristina (Revert), Salva, Salva con nome, Salva copia,
+  Salva incrementale, Importa, Scarica .glb/.blend, Esci; Annulla, Ripeti,
+  Cronologia annulla, Rinomina oggetto attivo, Rinomina multipla,
+  Seleziona/Deseleziona tutto, Inverti, Preferenze; Render immagine, viste
+  rapide, Mostra render; pannelli, Sezione, Schermo intero, screenshot
+  viewport, Console di sistema (log Blender), Barra di stato, workspace,
+  Nuova finestra; Manuale/Tutorial/…/Informazioni. Le voci che l'headless
+  non può fare restano **disabilitate col motivo nel tooltip** — nessun
+  pulsante finto.
 - **Foto → Modello**: coda di job che ricostruisce un modello da una foto
   (pipeline bpy dedicata) e lo pubblica come scena.
 
@@ -164,6 +171,20 @@ bash scripts/check.sh
 Esegue la suite di smoke test contro il servizio attivo, i test e2e
 headless in `tests/` e lo scan `gitleaks` su working tree e storia.
 Esito atteso: `CHECK OK`.
+
+Il viewport e i gesti (browser reale, CDP):
+
+```sh
+bash tests/run_e2e.sh
+```
+
+La matrice dei menu della barra — clic REALI su ogni voce abilitata, che
+deve produrre un effetto concreto (job, download, dialogo, cambio DOM):
+
+```sh
+sh tests/run_menu_matrix.sh                    # su qualsiasi scena
+WEBUI_URL=http://127.0.0.1:8083 sh tests/run_menu_matrix.sh --destructive
+```
 
 ## Licenza
 

@@ -122,6 +122,10 @@ class CDP:
         self.ws = None; self._id = 0; self._pending = {}
         self.console_errors = []; self._task = None
         self.bad_responses = []
+        # JS dialogs (alert/confirm/prompt) and downloads, recorded so a
+        # suite can assert on them; dialogs are auto-dismissed so a
+        # prompt() can never hang the run (added for the menu matrix).
+        self.dialogs = []; self.downloads = []
 
     async def connect(self):
         for _ in range(80):
@@ -154,6 +158,12 @@ class CDP:
                         msg["params"]["requestId"], "")
                     self.bad_responses.append(
                         f"{r['status']} {r.get('url', '')} body={body}")
+            elif msg.get("method") == "Page.javascriptDialogOpening":
+                self.dialogs.append(msg["params"].get("message", "")[:160])
+                asyncio.ensure_future(self.send("Page.handleJavaScriptDialog",
+                                                accept=False))
+            elif msg.get("method") == "Browser.downloadWillBegin":
+                self.downloads.append(msg["params"].get("suggestedFilename", ""))
             elif msg.get("method") == "Runtime.exceptionThrown":
                 d = msg["params"]["exceptionDetails"]
                 self.console_errors.append(
@@ -200,6 +210,16 @@ class CDP:
         with open(path, "wb") as fh:
             fh.write(base64.b64decode(r["data"]))
         return path
+
+    async def mouse_click(self, x, y):
+        """A real left click: required for user-activation APIs such as
+        requestFullscreen and downloads (a JS .click() is not a gesture)."""
+        await self.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        await self.send("Input.dispatchMouseEvent", type="mousePressed",
+                        x=x, y=y, button="left", clickCount=1)
+        await asyncio.sleep(0.05)
+        await self.send("Input.dispatchMouseEvent", type="mouseReleased",
+                        x=x, y=y, button="left", clickCount=1)
 
     async def touch(self, kind, points):
         tp = [{"x": x, "y": y, "id": i, "radiusX": 12, "radiusY": 12, "force": 1}

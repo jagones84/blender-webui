@@ -66,6 +66,17 @@ if("serviceWorker" in navigator){
   .menudrop button.mi .k{color:var(--dim);font-size:11px;white-space:nowrap}
   .menudrop button[disabled]{opacity:.42;cursor:not-allowed}
   .menudrop button[disabled]:hover{background:none}
+  /* System console (Window ▸ Console di sistema): tail of the real Blender
+     log the backend writes to outputs/last_blender.log. */
+  #sysconsole{position:fixed;left:12px;bottom:38px;z-index:55;width:min(720px,calc(100vw - 24px));
+    max-height:42vh;display:none;flex-direction:column;background:var(--panel,#3a3d3f);
+    border:1px solid var(--line,#555);border-radius:8px;box-shadow:0 10px 26px rgba(0,0,0,.55);overflow:hidden}
+  #sysconsole.on{display:flex}
+  #sysconsole .schead{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line,#555);
+    font-size:12px;color:var(--dim)}
+  #sysconsole .schead span{margin-right:auto}
+  #consolelog{margin:0;padding:8px 10px;overflow:auto;font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--txt);white-space:pre-wrap;word-break:break-word;max-height:calc(42vh - 34px)}
   .filebox select{max-width:170px}
   .iconbtn{width:30px;height:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;
            background:#4a4d4f;border:1px solid #5c5f61;color:var(--txt);border-radius:6px;cursor:pointer;flex:0 0 auto}
@@ -280,6 +291,12 @@ if("serviceWorker" in navigator){
      JS from MENUS so every entry runs the same handler as the matching UI
      button (or is honestly disabled with the reason in its tooltip). -->
 <div class="menudrop" id="menumain"></div>
+<!-- Window ▸ Console di sistema: tail of the real Blender log (GET /api/log). -->
+<div id="sysconsole" role="log" aria-label="Console di sistema — log Blender">
+  <div class="schead"><span>Console di sistema — log Blender (outputs/last_blender.log)</span>
+    <button class="iconbtn" id="consoleclose" type="button" title="Chiudi console"></button></div>
+  <pre id="consolelog">(nessun log)</pre>
+</div>
 
 <main id="stage">
   <nav class="toolbar" id="toolbar"></nav>
@@ -660,6 +677,7 @@ TOOLS.forEach(([n,t])=>{
   rail.append(sb); }
 setActiveTool("select");
 setIcon($("gesturebtn"),"help"); setIcon($("gestureclose"),"x");
+setIcon($("consoleclose"),"x");
 setIcon($("sectionclose"),"x");
 $("sectionclose").onclick=()=>{ $("sectionpanel").classList.remove("on");
   const sb=$("sectionbtn"); if(sb){ sb.classList.remove("on"); sb.setAttribute("aria-pressed","false"); } };
@@ -2241,6 +2259,7 @@ async function loadState(){
     if(!j.ok) throw new Error(j.error||"stato non disponibile");
     if(!selected && j.state.active){ selected=j.state.active; selBoxExplicit=false; }
     if(j.current_scene) syncSceneSelect(j.current_scene);
+    else syncSceneSelect("__new__");
     const st=j.state;
     if(st.engine) $("engine").value=st.engine.startsWith("BLENDER_EEVEE")?"BLENDER_EEVEE":"CYCLES";
     if(st.resolution) $("respreset").value=st.resolution[0]+"x"+st.resolution[1];
@@ -2261,7 +2280,12 @@ async function loadState(){
    open_scene/upload) e syncSceneSelect la applica dopo OGNI
    caricamento. Le voci mostrano il nome file completo, senza percorso. */
 let currentSceneName=null;
-function sceneDisplayName(s){ return String(s||"").split("/").pop()||String(s||""); }
+/* "__new__" is the synthetic entry for a File ▸ New scene (the startup
+   scene has no origin file, so the selector must not keep showing the old
+   scene name: fix 2026-12-17 for a truthful selector). */
+function sceneDisplayName(s){
+  if(s==="__new__") return "Nuova scena (non salvata)";
+  return String(s||"").split("/").pop()||String(s||""); }
 function syncSceneSelect(name){
   if(!name) return;
   currentSceneName=name;
@@ -2381,11 +2405,14 @@ document.querySelectorAll(".snap").forEach(b=>b.onclick=async()=>{
 
 $("undo").onclick=async()=>{ try{ const j=await api("undo",{}); afterMutation(j); }catch(e){} };
 $("redo").onclick=async()=>{ try{ const j=await api("redo",{}); afterMutation(j); }catch(e){} };
+async function openScene(name){
+  const j=await api("open_scene",{scene:name});
+  selected=j.state.active; selBoxExplicit=false; syncSceneSelect(name);
+  afterMutation(j,true); loadScenes(); return j; }
 async function openSelectedScene(){
   const sc=$("sceneselect").value;
-  if(!sc){ setStatus("Nessuna scena selezionata","err"); return; }
-  try{ const j=await api("open_scene",{scene:sc});
-    selected=j.state.active; selBoxExplicit=false; syncSceneSelect(sc); afterMutation(j,true); loadScenes(); }catch(e){} }
+  if(!sc || String(sc).startsWith("__")){ setStatus("Nessuna scena selezionata","err"); return; }
+  try{ await openScene(sc); }catch(e){} }
 $("openscene").onclick=openSelectedScene;
 /* Picking a scene from the dropdown opens it right away: the old flow
    required a second tap on the small folder button, so choosing from the
@@ -2429,16 +2456,24 @@ function menuFocusRename(){
   setStatus("Rinomina oggetto attivo: modifica il campo e premi «Rinomina»","ok");
 }
 function menuDownload(url, name){ const a=document.createElement("a");
-  a.href=url; a.download=name; document.body.append(a); a.click(); a.remove(); }
+  a.href=url; a.download=name; document.body.append(a); a.click(); a.remove();
+  setStatus("Download avviato: "+name,"ok"); }
 function menuSnapshot(v){ const b=document.querySelector('.snap[data-v="'+v+'"]'); if(b) b.click(); }
 function menuWorkspaceStep(d){
   const tabs=[...document.querySelectorAll("#wsbar .ws")]; if(!tabs.length) return;
   const i=Math.max(0, tabs.findIndex(t=>t.classList.contains("on")));
-  tabs[(i+d+tabs.length)%tabs.length].click(); }
+  const nx=tabs[(i+d+tabs.length)%tabs.length]; nx.click();
+  setStatus("Workspace: "+nx.textContent,"ok"); }
+function menuImport(){ setStatus("Scegli il file da importare…"); $("uploadbtn").click(); }
 function menuFullscreen(){
-  if(document.fullscreenElement){ if(document.exitFullscreen) document.exitFullscreen(); }
-  else if(document.documentElement.requestFullscreen){ document.documentElement.requestFullscreen(); }
-  else setStatus("Schermo intero non supportato da questo browser","err"); }
+  if(document.fullscreenElement){
+    if(document.exitFullscreen) document.exitFullscreen();
+    setStatus("Schermo intero disattivato","ok"); return; }
+  if(document.documentElement.requestFullscreen){
+    const p=document.documentElement.requestFullscreen();
+    if(p && p.catch) p.catch(e=>setStatus("Schermo intero non consentito: "+e.message,"err"));
+    else setStatus("Schermo intero attivo (Esc per uscire)","ok");
+  } else setStatus("Schermo intero non supportato da questo browser","err"); }
 function menuSaveScreenshot(){
   try{ renderer.render(scene3,camera3);
     const url=renderer.domElement.toDataURL("image/png");
@@ -2451,41 +2486,111 @@ async function menuAbout(){
     ($("sceneselect").value||"—")+" · Blender eseguito su questa macchina","ok"); }
 const menuOpenLink=u=>window.open(u,"_blank","noopener");
 
+/* ---------------- File > New / Revert / Save As / Quit ---------------- */
+async function menuNewScene(){
+  if(!confirm("Nuova scena: la scena di lavoro corrente viene sostituita (le modifiche sono già salvate in data/current.blend). Continuare?")) return;
+  const j=await api("new_scene",{});
+  selected=j.state.active||null; selBoxExplicit=false;
+  syncSceneSelect("__new__"); afterMutation(j,true); loadScenes();
+  setStatus("Nuova scena (avvio Blender): non ancora salvata su file","ok"); }
+async function menuRevert(){
+  const cur=currentSceneName;
+  if(!cur || String(cur).startsWith("__")){ setStatus("Ripristina: nessuna scena di origine da ricaricare","err"); return; }
+  if(!confirm("Ripristinare «"+sceneDisplayName(cur)+"» dal file su disco? Le modifiche di questa sessione andranno perse.")) return;
+  await openScene(cur);
+  setStatus("Ripristinata «"+sceneDisplayName(cur)+"» dal file su disco","ok"); }
+async function menuSaveAs(){
+  const cur=(currentSceneName && !String(currentSceneName).startsWith("__"))
+    ? sceneDisplayName(currentSceneName) : "scene.blend";
+  const name=prompt("Salva con nome (in data/scenes/):", cur); if(!name) return;
+  const j=await api("save_as",{name}); loadScenes();
+  if(j.scene) syncSceneSelect(j.scene);
+  applyState(j);
+  setStatus("Salvata come "+sceneDisplayName(j.scene||name)+" — la scena di lavoro ora è questa","ok"); }
+async function menuSaveIncremental(){
+  const j=await api("save_incremental",{}); loadScenes();
+  if(j.scene) syncSceneSelect(j.scene);
+  applyState(j);
+  setStatus("Salvataggio incrementale: "+sceneDisplayName(j.scene||""),"ok"); }
+async function menuQuit(){
+  if(!confirm("Esci: salvare la scena e chiudere la scheda?")) return;
+  try{ await doSave(); }catch(e){}
+  window.close();
+  setStatus("Scena salvata. Una pagina web non può chiudere il servizio Blender: se la scheda non si chiude, chiudila a mano.","ok"); }
+function menuPreferences(){
+  document.querySelector("#sidepanel").classList.add("open");
+  const p=$("props"); if(p && p.scrollIntoView) p.scrollIntoView({block:"start"});
+  setStatus("Preferenze: le impostazioni di scena, render e materiali sono nel pannello Properties","ok"); }
+/* ------------------ Edit > Undo History / Batch Rename ---------------- */
+async function undoHistoryItems(){
+  let n=0;
+  try{ const j=await (await fetch("/api/history")).json(); n=(j.history&&j.history.undo)||0; }catch(e){}
+  if(!n) return [{t:"Nessuna cronologia annulla",disabled:true,why:"nessun passo di undo disponibile"}];
+  const out=[]; const max=Math.min(n,10);
+  for(let i=1;i<=max;i++) out.push({t:"Annulla "+(i===1?"1 passo":i+" passi"),run:()=>doUndoTo(i)});
+  if(n>max) out.push({t:"… "+(n-max)+" passi più vecchi non elencati",disabled:true,
+    why:"la cronologia elenca gli ultimi 10 passi"});
+  return out; }
+async function doUndoTo(steps){
+  const j=await api("undo_to",{steps}); afterMutation(j);
+  setStatus("Annullati "+j.steps+" pass"+(j.steps>1?"i":"")+" · restano "+((j.history&&j.history.undo)||0),"ok"); }
+async function menuBatchRename(){
+  const find=prompt("Rinomina multipla — trova nei nomi degli oggetti:"); if(!find) return;
+  const repl=prompt("Sostituisci con:",""); if(repl===null) return;
+  const j=await api("batch_rename",{find,replace:repl}); afterMutation(j);
+  setStatus("Rinomina multipla: "+j.renamed+(j.renamed===1?" oggetto rinominato":" oggetti rinominati"),"ok"); }
+/* --------------- Window > System console / Status bar ----------------- */
+let consoleTimer=null;
+function refreshConsole(){
+  fetch("/api/log").then(r=>r.text()).then(t=>{ const el=$("consolelog");
+    el.textContent=t||"(log vuoto)"; el.scrollTop=el.scrollHeight; }).catch(()=>{}); }
+function toggleConsole(){
+  const el=$("sysconsole"); const on=!el.classList.contains("on");
+  el.classList.toggle("on",on);
+  if(on){ refreshConsole(); consoleTimer=setInterval(refreshConsole,3000); }
+  else if(consoleTimer){ clearInterval(consoleTimer); consoleTimer=null; }
+  setStatus(on?"Console di sistema aperta (log Blender, aggiornato ogni 3 s)":"Console di sistema chiusa","ok"); }
+$("consoleclose").onclick=toggleConsole;
+function toggleStatusBar(){
+  const s=$("statuspill"); const hide=s.style.display!=="none";
+  s.style.display=hide?"none":"";
+  if(!hide) setStatus("Barra di stato mostrata","ok"); }
+
 const MENUS={
   file:[
-    {t:"Nuovo",k:"Ctrl+N",disabled:true,why:"la Web UI headless lavora su un unico file di lavoro (data/current.blend): \u00abNuovo\u00bb non \u00e8 riproducibile"},
+    {t:"Nuovo",k:"Ctrl+N",run:menuNewScene},
     {t:"Apri scena\u2026",k:"Ctrl+O",run:openSelectedScene},
-    {t:"Apri recente\u2026",k:"Shift+Ctrl+O",disabled:true,why:"nessuna lista \u00abrecenti\u00bb lato server"},
-    {t:"Ripristina (Revert)",disabled:true,why:"non esiste una versione salvata precedente da ripristinare"},
-    {t:"Recupera\u2026",disabled:true,why:"nessun auto-save / crash recovery headless"},
+    {t:"Apri recente\u2026",k:"Shift+Ctrl+O",sub:recentItems},
+    {t:"Ripristina (Revert)",run:menuRevert},
+    {t:"Recupera\u2026",disabled:true,why:"nessun auto-save / crash recovery headless: non c'\u00e8 una sessione da recuperare"},
     {sep:1},
     {t:"Salva",k:"Ctrl+S",run:doSave},
-    {t:"Salva con nome\u2026",k:"Shift+Ctrl+S",disabled:true,why:"il file di lavoro \u00e8 fisso (data/current.blend): usa \u00abSalva copia\u00bb (va in data/scenes/)"},
+    {t:"Salva con nome\u2026",k:"Shift+Ctrl+S",run:menuSaveAs},
     {t:"Salva copia\u2026",run:doSaveCopy},
-    {t:"Salva incrementale",k:"Ctrl+Alt+S",disabled:true,why:"non esposto nella Web UI"},
+    {t:"Salva incrementale",k:"Ctrl+Alt+S",run:menuSaveIncremental},
     {sep:1},
     {head:"Importa / Esporta"},
-    {t:"Importa file\u2026 (.blend/.glb/.gltf/.obj/.stl)",run:()=>$("uploadbtn").click()},
+    {t:"Importa file\u2026 (.blend/.glb/.gltf/.obj/.stl)",run:menuImport},
     {t:"Scarica viewport .glb",run:()=>menuDownload("/files/current.glb","current.glb")},
     {t:"Scarica scena .blend",run:()=>menuDownload("/files/current.blend","scene.blend")},
     {sep:1},
-    {t:"Esci",k:"Ctrl+Q",disabled:true,why:"una pagina web non pu\u00f2 chiudere il servizio Blender"},
+    {t:"Esci",k:"Ctrl+Q",run:menuQuit},
   ],
   edit:[
     {t:"Annulla",k:"Ctrl+Z",run:()=>$("undo").click()},
     {t:"Ripeti",k:"Shift+Ctrl+Z",run:()=>$("redo").click()},
-    {t:"Cronologia annulla",disabled:true,why:"nella barra c'\u00e8 solo il conteggio undo/redo"},
+    {t:"Cronologia annulla",sub:undoHistoryItems},
     {sep:1},
     {t:"Rinomina oggetto attivo",k:"F2",run:menuFocusRename},
-    {t:"Rinomina multipla",disabled:true,why:"non esposto nella Web UI"},
+    {t:"Rinomina multipla",run:menuBatchRename},
     {sep:1},
     {head:"Selezione (da Object \u25b8 Select)"},
     {t:"Seleziona tutto",k:"Ctrl+A",run:()=>$("selall").click()},
     {t:"Deseleziona tutto",k:"Alt+A",run:()=>$("selnone").click()},
     {t:"Inverti selezione",k:"Ctrl+I",run:()=>$("selinvert").click()},
     {sep:1},
-    {t:"Blocca modalit\u00e0 oggetto",disabled:true,why:"la Web UI non ha modalit\u00e0 di editing: le operazioni agiscono sull'oggetto attivo"},
-    {t:"Preferenze\u2026",k:"Ctrl+,",disabled:true,why:"nessun pannello preferenze in questa Web UI"},
+    {t:"Blocca modalit\u00e0 oggetto",disabled:true,why:"la Web UI non ha modalit\u00e0 di editing: le operazioni agiscono sempre sull'oggetto attivo"},
+    {t:"Preferenze\u2026",k:"Ctrl+,",run:menuPreferences},
   ],
   render:[
     {t:"Render immagine",k:"F12",run:()=>$("renderbtn").click()},
@@ -2511,15 +2616,14 @@ const MENUS={
     {t:"Ultimo render",run:()=>$("showrender").click()},
     {t:"Schermo intero",run:menuFullscreen},
     {t:"Salva screenshot viewport",run:menuSaveScreenshot},
+    {t:"Console di sistema",run:toggleConsole},
+    {t:"Barra di stato",run:toggleStatusBar},
     {sep:1},
     {t:"Nuova finestra",run:()=>menuOpenLink(location.href)},
     {sep:1},
     {head:"Workspace"},
     {t:"Workspace successivo",run:()=>menuWorkspaceStep(1)},
     {t:"Workspace precedente",run:()=>menuWorkspaceStep(-1)},
-    {sep:1},
-    {t:"Console di sistema",disabled:true,why:"una pagina web non ha la console di sistema di Blender"},
-    {t:"Barra di stato",disabled:true,why:"la barra di stato (pill di stato) \u00e8 sempre visibile"},
   ],
   help:[
     {t:"Manuale Blender",run:()=>menuOpenLink("https://docs.blender.org/manual/en/latest/")},
@@ -2536,29 +2640,68 @@ const MENUS={
     {t:"Informazioni (versione build)",run:menuAbout},
   ],
 };
+/* File > Open Recent: the list the server really opened (/api/recent). */
+async function recentItems(){
+  let lst=[];
+  try{ const j=await (await fetch("/api/recent")).json(); lst=j.recent||[]; }catch(e){}
+  if(!lst.length) return [{t:"Nessuna scena recente",disabled:true,why:"apri una scena: comparir\u00e0 qui"}];
+  const out=lst.map(rel=>({t:sceneDisplayName(rel),
+    k:String(rel).startsWith("user/")?"tue scene":"esempi",
+    run:()=>openScene(rel)}));
+  out.push({sep:1});
+  out.push({t:"Svuota elenco recenti",run:async()=>{ await api("clear_recent",{});
+    setStatus("Elenco recenti svuotato","ok"); }});
+  return out; }
+
 
 const menuDrop=$("menumain");
 let menuOpenBtn=null;
 function closeMenu(){ menuDrop.classList.remove("on");
   if(menuOpenBtn){ menuOpenBtn.setAttribute("aria-expanded","false"); menuOpenBtn=null; } }
-function openMenuFor(name, btn){
-  menuDrop.innerHTML="";
-  (MENUS[name]||[]).forEach(it=>{
+function menuRun(item){
+  try{
+    const p=item.run();
+    if(p && p.catch) p.catch(e=>setStatus("Errore nel menu: "+e.message,"err"));
+  }catch(e){ setStatus("Errore nel menu: "+e.message,"err"); }
+}
+/* Items are rendered from a list so a submenu (Open Recent, Undo History)
+   uses the same code path as a top menu. */
+function menuAppend(items){
+  items.forEach(it=>{
     if(it.sep){ const s=document.createElement("div"); s.className="msep"; menuDrop.append(s); return; }
     if(it.head){ const h=document.createElement("div"); h.className="mhead"; h.textContent=it.head; menuDrop.append(h); return; }
     const b=document.createElement("button"); b.type="button"; b.className="mi";
     const l=document.createElement("span"); l.textContent=it.t; b.append(l);
     if(it.k){ const k=document.createElement("span"); k.className="k"; k.textContent=it.k; b.append(k); }
     if(it.disabled){ b.disabled=true; b.title=it.why||"non disponibile nella Web UI"; }
-    else{ b.onclick=()=>{ closeMenu(); try{ it.run(); }
-      catch(e){ setStatus("Errore nel menu: "+e.message,"err"); } }; }
+    else if(it.sub){ b.onclick=()=>menuSubmenu(it.t, it.sub); }
+    else { b.onclick=()=>{ closeMenu(); menuRun(it); }; }
     menuDrop.append(b);
   });
+}
+async function menuSubmenu(title, sub){
+  let items=[];
+  try{ items=await sub(); }catch(e){ items=[{t:"Errore: "+e.message,disabled:true,why:"impossibile leggere l'elenco"}]; }
+  menuDrop.innerHTML="";
+  const back=document.createElement("button"); back.type="button"; back.className="mi";
+  const bl=document.createElement("span"); bl.textContent="\u25c2 "+title; back.append(bl);
+  back.onclick=()=>{ const b=menuOpenBtn; closeMenu(); if(b) openMenuFor(b.dataset.menu, b); };
+  menuDrop.append(back);
+  const sp=document.createElement("div"); sp.className="msep"; menuDrop.append(sp);
+  menuAppend(items);
+  if(menuOpenBtn) clampDrop(menuOpenBtn);
+}
+/* Keep the dropdown inside the viewport (never off-screen on a phone). */
+function clampDrop(btn){
   const r=btn.getBoundingClientRect();
-  menuDrop.style.top=(r.bottom+4)+"px"; menuDrop.style.left=r.left+"px";
+  menuDrop.style.top=(r.bottom+4)+"px";
+  menuDrop.style.left=Math.max(4, Math.min(r.left, innerWidth-menuDrop.getBoundingClientRect().width-6))+"px";
+}
+function openMenuFor(name, btn){
+  menuDrop.innerHTML="";
+  menuAppend(MENUS[name]||[]);
+  clampDrop(btn);
   menuDrop.classList.add("on");
-  const left=Math.max(4, Math.min(r.left, innerWidth-menuDrop.getBoundingClientRect().width-6));
-  menuDrop.style.left=left+"px";
   menuOpenBtn=btn; btn.setAttribute("aria-expanded","true");
 }
 document.querySelectorAll(".menu[data-menu]").forEach(btn=>{

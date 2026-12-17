@@ -13,7 +13,7 @@ c'è C/C++ né build system) non sono state create a vuoto.
 | `source/backend/` | `source/` (codice applicazione) | `server.py` (HTTP stdlib), `blender_op.py` (job bpy eseguito da Blender headless) |
 | `source/frontend/` | `source/` (interfaccia) | `index.html` stile editor ufficiale, manifest PWA, icone |
 | `scripts/` | `scripts/` | `install_service.sh` (deploy locale), `check.sh` (gate test + gitleaks) |
-| `tests/` | `tests/` | `test_smoke.py`: layout repo + API `/api/state`, `/api/scenes`, Outliner |
+| `tests/` | `tests/` | `test_smoke.py`: layout repo + API `/api/state`, `/api/scenes`, Outliner; `e2e_headless.py` (viewport/gesti, CDP); `menu_matrix.py` (matrice dei menu della barra, CDP) |
 | `doc/` | `doc/` | questo documento, `FUNCTION_MATRIX.md` |
 | `release/` | `release/` | `blender-webui.service` (systemd --user), `tailscale-serve.md` |
 | `examples/` | `release/datafiles/` + dati di test | scene di esempio distribuite con l'app; `osprey.blend` è l'unico `.blend` tracciato (eccezione documentata in `.gitignore`) |
