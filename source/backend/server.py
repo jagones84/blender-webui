@@ -512,13 +512,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/anim":
             # Render ▸ View Animation: the last really rendered PNG
             # sequence (written by the render_animation job) + its fps.
+            # No sequence yet is NOT an error: answer 200 with an empty
+            # list (a 404 here logged a console error on every fresh load).
             ap = os.path.join(OUTPUTS, "anim", "info.json")
             if os.path.isfile(ap):
-                with open(ap) as f:
-                    self.send_bytes(f.read().encode(), "application/json")
+                with open(ap, "rb") as f:
+                    self.send_bytes(f.read(), "application/json")
             else:
-                self.send_json({"ok": False, "count": 0,
-                                "error": "nessuna animazione renderizzata"}, 404)
+                self.send_json({"ok": True, "count": 0, "frames": [],
+                                "fps": 24, "rendered": False})
         elif path.startswith("/files/"):
             name = os.path.basename(path)
             allowed = {"current.glb": "current.glb", "render.png": "render.png",
