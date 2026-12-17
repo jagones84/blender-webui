@@ -210,6 +210,19 @@ if("serviceWorker" in navigator){
     #buildtag{bottom:72px}
     #hiddenbar{bottom:82px}
   }
+  /* Schermi stretti (OnePlus 15R: viewport CSS ~363px): la barra alta deve
+     stare DENTRO lo schermo — filebox compatta, niente overflow orizzontale. */
+  @media (max-width:480px){
+    header{padding:0 4px}
+    .logo{font-size:12px;margin-right:2px}
+    .filebox{gap:4px}
+    .filebox .iconbtn{width:28px;height:28px}
+    .filebox select{max-width:76px}
+    #savebtn{padding:0 7px;font-size:11px}
+  }
+  @media (max-width:400px){
+    #undo,#redo{display:none}
+  }
 </style>
 </head>
 <body>
@@ -270,12 +283,16 @@ if("serviceWorker" in navigator){
     <div id="sectionpanel">
       <div class="sphead"><span>Sezione (slice)</span><button class="iconbtn spx" id="sectionclose" type="button" title="Chiudi pannello sezione"></button></div>
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione attivo</label></div>
+      <div class="row"><span class="lbl">Gizmo</span>
+        <button id="clipmove" type="button" class="primary">Sposta</button>
+        <button id="cliprotate" type="button">Ruota</button>
+        <span style="color:var(--dim)">sul piano nel viewport</span></div>
       <div class="row"><span class="lbl">Asse</span>
         <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select>
         <button id="clipcenter" type="button">Centra piano</button></div>
       <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
       <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-60" max="60" step="1" value="0"><span id="cliprotv">0°</span></div>
-      <div class="row" style="color:var(--dim)"><span>Trascina il piano arancione nel viewport per spostarlo lungo la sua normale. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Nel viewport: piano arancione + FRECCIA GIALLA = la normale. Col gizmo sul piano: Sposta = scorri lungo la normale, Ruota = inclina il piano. Tocca il piano per riagganciare il gizmo. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
     </div>
     <div class="timeline">
       <button class="tbtn" id="tlprev" type="button" data-ic="prev" title="Vista precedente"></button><button class="tbtn" id="tlplay" type="button" title="Play/Pausa: animazione della scena, altrimenti auto-rotazione"></button><button class="tbtn" id="tlnext" type="button" data-ic="next" title="Vista successiva"></button>
@@ -310,7 +327,7 @@ if("serviceWorker" in navigator){
         <input type="color" id="bgcolor" value="#404040" title="Colore sfondo viewport">
       </div>
       <div class="row">
-        <label style="width:auto;color:var(--dim)"><input type="checkbox" id="groundchk" checked> Piano/Griglia</label>
+        <label style="width:auto;color:var(--dim)"><input type="checkbox" id="groundchk"> Piano/Griglia</label>
         <label style="width:auto;color:var(--dim)"><input type="checkbox" id="rotchk"> Auto-rotate</label>
       </div>
       <div class="row" style="color:var(--dim)"><span>Rotazione: un dito/mouse — ruota attorno al punto toccato · Due dita: pinch zoom + pan · Rotella: zoom senza limiti</span></div>
@@ -661,6 +678,12 @@ const tc=new TransformControls(camera3,renderer.domElement);
 tc.setSize(1.2);                    // maniglie un po' piu' grandi: touch
 scene3.add(tc);
 let tcDirty=false;
+/* sezione v2: quando tcOnClip e vero, il gizmo ufficiale e agganciato
+   all ancora del piano di sezione (clipAnchorRef, impostato dal blocco
+   sezione piu sotto) invece che a un oggetto della scena: Sposta/Ruota
+   manipolano piano e normale. Dichiarati QUI (prima di syncGizmo) perche
+   syncGizmo puo girare prima del blocco sezione. */
+let tcOnClip=false, clipTcMode="translate", clipAnchorRef=null;
 tc.addEventListener("dragging-changed",e=>{
   controls.enabled=!e.value;
   if(e.value) desiredTarget=null;   // niente retarget dell'orbita durante il drag
@@ -669,6 +692,11 @@ tc.addEventListener("objectChange",()=>{ tcDirty=true; });
 tc.addEventListener("mouseUp",()=>{ persistGizmo(); });
 const GIZMO_MODES={move:"translate",transform:"translate",rotate:"rotate",scale:"scale"};
 function syncGizmo(){
+  if(tcOnClip&&clipAnchorRef){
+    if(tc.object!==clipAnchorRef) tc.attach(clipAnchorRef);
+    if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
+    return;
+  }
   const node=selected?nodeByName[selected]:null;
   const mode=GIZMO_MODES[activeTool];
   if(node&&mode){
@@ -677,6 +705,7 @@ function syncGizmo(){
   }else if(tc.object) tc.detach();
 }
 window.addEventListener("bwui:toolchange",()=>{
+  tcOnClip=false;   // cambio strumento: il gizmo torna agli oggetti
   syncGizmo();
   if(activeTool==="annotate")
     setStatus("Penna: trascina sul modello per disegnare — i tratti restano nella sessione, non nel file .blend","");
@@ -712,7 +741,9 @@ function gizmoToBlender(node){
 }
 async function persistGizmo(){
   if(!tcDirty) return; tcDirty=false;
-  const node=tc.object; if(!node||!selected) return;
+  const node=tc.object; if(!node) return;
+  if(node.name==="__bwui_clipanchor"){ clipFromAnchor(); return; }  // gizmo sul piano: aggiorna il clipping, MAI persistere in Blender
+  if(!selected) return;
   const p=gizmoToBlender(node);
   try{ const j=await api("transform",p); afterMutation(j); }
   catch(err){ loadState(); loadGLB(); }
@@ -738,6 +769,7 @@ function applyBg(){
 }
 $("bgmode").onchange=applyBg; $("bgcolor").oninput=applyBg; applyBg();
 $("groundchk").onchange=()=>{ groundGroup.visible=$("groundchk").checked; };
+groundGroup.visible=$("groundchk").checked;   // default OFF (John: niente pavimento/griglia nelle scene)
 $("rotchk").onchange=()=>{ controls.autoRotate=$("rotchk").checked;
   if(!animAction){ $("tlplay").classList.toggle("on",controls.autoRotate);
     setPlayUI(controls.autoRotate?"pause":"play",controls.autoRotate?"Pausa":"Play"); } };
@@ -798,7 +830,7 @@ let emptyGlbRecovered=false;
 /* GLB scene animation (three.js standard): if the loaded GLB carries an
    animation clip, the timeline Play button plays/pauses it via an
    AnimationMixer; without a clip, Play keeps its auto-rotate meaning. */
-let animMixer=null, animAction=null, animPlaying=false;
+let animMixer=null, animAction=null, animActions=[], animPlaying=false;
 const animClock=new THREE.Clock();
 
 async function loadGLB(fit=false){
@@ -822,8 +854,8 @@ async function loadGLB(fit=false){
       if(model){ setStatus("Viewport: nessun oggetto visibile (GLB vuoto) — usa Mostra tutto","err"); return; }
     } else emptyGlbRecovered=false;
     if(model){ scene3.remove(model); }
-    if(animAction){ animAction.stop(); animAction=null; }
-    animMixer=null; animPlaying=false; $("tlplay").classList.remove("on"); setPlayUI("play","Play"); $("tlplay").title="Play: auto-rotazione vista (la scena non ha animazioni)";
+    if(animAction){ animActions.forEach(a=>a.stop()); animAction=null; animActions=[]; }
+    animMixer=null; animPlaying=false; window.__bwuiClipNames=[]; $("tlplay").classList.remove("on"); setPlayUI("play","Play"); $("tlplay").title="Play: auto-rotazione vista (la scena non ha animazioni)";
     model=gltf.scene; nodeByName={};
 
     model.traverse(n=>{
@@ -833,9 +865,13 @@ async function loadGLB(fit=false){
     scene3.add(model);
     if(gltf.animations && gltf.animations.length){
       animMixer=new THREE.AnimationMixer(model);
-      animAction=animMixer.clipAction(gltf.animations[0]);
-      animAction.setLoop(THREE.LoopRepeat);
-      $("tlplay").title="Play/Pausa: animazione della scena";
+      /* TUTTE le clip insieme (modelli multi-clip tipo l elicottero: rotori,
+         collettivo, ciclico, porte, strumenti — il gioco sorgente le combina
+         cosi); prima veniva riprodotta solo animations[0]. */
+      animActions=gltf.animations.map(c=>{ const a=animMixer.clipAction(c); a.setLoop(THREE.LoopRepeat); return a; });
+      animAction=animActions[0];
+      window.__bwuiClipNames=gltf.animations.map(c=>c.name);
+      $("tlplay").title="Play/Pausa: animazione della scena ("+gltf.animations.length+" clip)";
     }
     syncVisibility();
     refreshGhost();
@@ -1075,10 +1111,17 @@ renderer.domElement.addEventListener("pointerdown", e => {
    - GHOST: solo viewport — il materiale del nodo selezionato viene
      CLONATO e reso trasparente (il .blend non viene toccato); al
      ripristino torna il materiale originale.
-   - SEZIONE: renderer.localClippingEnabled + material.clippingPlanes con
-     UN THREE.Plane condiviso da tutti i materiali del modello; il piano
-     arancione (helper) si trascina lungo la sua normale, asse e
-     inclinazione dal pannello Sezione (rail a sinistra). Sezione spenta ->
+   - SEZIONE v2: renderer.localClippingEnabled + material.clippingPlanes
+     con UN THREE.Plane condiviso da tutti i materiali del modello.
+     Pattern dei visualizzatori professionali (riferimenti verificati
+     2026-12-17): KISTERS 3DViewStation muove il piano di taglio con
+     handle ausiliari in vista (Move/Rotate sul piano); xeokit
+     SectionPlanesPlugin = SectionPlane{pos, dir} + showControl() che
+     aggancia un TransformControl al piano. Qui: piano arancione +
+     FRECCIA NORMALE gialla sempre visibili in vista, gizmo ufficiale
+     TransformControls agganciato all ancora del piano (Sposta = lungo
+     la normale, Ruota = inclina), preset asse/posizione/inclinazione
+     dal pannello Sezione (rail a sinistra). Sezione spenta ->
      clippingPlanes=null e modello di nuovo intero. */
 let outFilter="";
 $("searchobj").oninput=()=>{
@@ -1139,6 +1182,14 @@ const clipHelper=new THREE.Mesh(new THREE.PlaneGeometry(1,1),
     side:THREE.DoubleSide,depthWrite:false}));
 clipHelper.name="__bwui_clipplane"; clipHelper.visible=false; clipHelper.renderOrder=997;
 clipAnchor.add(clipHelper);
+clipAnchorRef=clipAnchor;
+/* FRECCIA NORMALE (stile KISTERS/xeokit: il piano si manipola dalla sua
+   normale): ArrowHelper figlio dell ancora, +Z locale = normale del piano.
+   Gialla in avanti (lato che resta visibile), arancio scuro dietro. */
+const clipArrow=new THREE.ArrowHelper(new THREE.Vector3(0,0,1),new THREE.Vector3(),1,0xffd23f,0.3,0.18);
+clipArrow.name="__bwui_cliparrow"; clipArrow.visible=false; clipAnchor.add(clipArrow);
+const clipArrowBack=new THREE.ArrowHelper(new THREE.Vector3(0,0,-1),new THREE.Vector3(),0.6,0xb3541e,0.24,0.14);
+clipArrowBack.name="__bwui_cliparrowback"; clipArrowBack.visible=false; clipAnchor.add(clipArrowBack);
 function clipNormalVec(){
   const b={X:new THREE.Vector3(1,0,0),Y:new THREE.Vector3(0,1,0),Z:new THREE.Vector3(0,0,1)}[clipAxis].clone();
   if(clipTilt){
@@ -1153,6 +1204,8 @@ function clipComputeBase(){
   clipBase={center:b.getCenter(new THREE.Vector3()),
             radius:b.getBoundingSphere(new THREE.Sphere()).radius};
   const s=clipBase.radius*2.4; clipHelper.scale.set(s,s,1);
+  clipArrow.setLength(clipBase.radius*1.15,clipBase.radius*0.3,clipBase.radius*0.17);
+  clipArrowBack.setLength(clipBase.radius*0.6,clipBase.radius*0.24,clipBase.radius*0.14);
   return true;
 }
 function clipUpdate(){
@@ -1172,6 +1225,7 @@ function refreshClipping(){
     ghostMats(n).forEach(mt=>{ mt.clippingPlanes=clipOn?[clipPlane]:null; mt.clipShadows=true; });
   });
   clipHelper.visible=clipOn;
+  clipArrow.visible=clipOn; clipArrowBack.visible=clipOn;
 }
 $("clipchk").onchange=()=>{
   clipOn=$("clipchk").checked;
@@ -1179,44 +1233,59 @@ $("clipchk").onchange=()=>{
     setStatus("Sezione: nessun modello caricato","err");
     $("clipchk").checked=false; clipOn=false; refreshClipping(); return;
   }
-  if(clipOn) clipUpdate();
-  refreshClipping();
-  setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): trascina il piano arancione nel viewport")
+  if(clipOn){ clipUpdate(); refreshClipping(); focusClipGizmo(); }
+  else{ tcOnClip=false; if(tc.object===clipAnchor) tc.detach(); refreshClipping(); syncGizmo(); }
+  setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): gizmo sul piano — Sposta lungo la freccia gialla, Ruota per inclinare")
                   :"Sezione spenta: modello intero", clipOn?"":"ok");
 };
 $("clipaxis").onchange=()=>{ clipAxis=$("clipaxis").value; if(clipOn) clipUpdate(); };
 $("clippos").oninput=()=>{ clipPosFrac=+$("clippos").value; if(clipOn) clipUpdate(); };
 $("cliprot").oninput=()=>{ clipTilt=+$("cliprot").value; $("cliprotv").textContent=clipTilt+"°"; if(clipOn) clipUpdate(); };
 $("clipcenter").onclick=()=>{ clipPosFrac=0; $("clippos").value=0; if(clipOn) clipUpdate(); };
-/* drag del piano: pointerdown sul piano arancione -> l'ancora scorre lungo
-   la normale (punto del segmento-normale piu' vicino al raggio del
-   pointer: Ray.distanceSqToSegment, lo stesso calcolo interno di three).
-   Durante il drag OrbitControls e' disabilitato, come per gizmo/penna. */
-let clipDragging=false;
+/* --- sezione v2: gizmo ufficiale sul piano (pattern xeokit showControl /
+   KISTERS handle ausiliari: il piano si afferra e si muove/ruota in vista) -- */
+function clipFromAnchor(){
+  if(!clipBase) return;
+  const n=new THREE.Vector3(0,0,1).applyQuaternion(clipAnchor.quaternion).normalize();
+  clipPlane.setFromNormalAndCoplanarPoint(n,clipAnchor.position);
+  clipDist=clipAnchor.position.clone().sub(clipBase.center).dot(n);
+  clipPosFrac=THREE.MathUtils.clamp(clipDist/clipBase.radius,-1,1);
+  $("clippos").value=clipPosFrac;
+  $("clipposv").textContent=clipDist.toFixed(2);
+}
+function focusClipGizmo(){
+  if(!clipOn) return;
+  tcOnClip=true;
+  if(tc.object!==clipAnchor) tc.attach(clipAnchor);
+  if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
+}
+function setClipTcMode(m){
+  clipTcMode=m;
+  $("clipmove").classList.toggle("primary",m==="translate");
+  $("cliprotate").classList.toggle("primary",m==="rotate");
+  focusClipGizmo();
+  setStatus(m==="translate"?"Sezione: gizmo in modalita Sposta — trascina la freccia lungo la normale"
+                           :"Sezione: gizmo in modalita Ruota — trascina un anello per inclinare il piano","");
+}
+$("clipmove").onclick=()=>setClipTcMode("translate");
+$("cliprotate").onclick=()=>setClipTcMode("rotate");
+tc.addEventListener("objectChange",()=>{ if(tc.object===clipAnchor) clipFromAnchor(); });
+/* tap sul piano o sulla freccia-normale -> il gizmo ufficiale si aggancia
+   all'ancora del piano (focusClipGizmo): da li' Sposta/Ruota sono i drag
+   del TransformControls, come per gli oggetti. Il vecchio drag custom del
+   piano (scorrimento lungo la normale via Ray.distanceSqToSegment) e'
+   stato rimosso: un solo meccanismo di drag in tutta l'app, quello
+   ufficiale three.js. */
 renderer.domElement.addEventListener("pointerdown",e=>{
   if(e.button!==undefined&&e.button>0) return;
   if(!clipOn||activePointers.size>1||tc.dragging) return;
-  if(activeTool==="annotate"||activeTool==="measure"||activeTool==="cursor") return;
+  if(activeTool==="annotate"||activeTool==="measure") return;
   const r=renderer.domElement.getBoundingClientRect();
   const nd=new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
   ray.setFromCamera(nd,camera3);
-  if(!ray.intersectObject(clipHelper,false).length) return;
-  clipDragging=true; controls.enabled=false; downPos=null; desiredTarget=null;
+  if(!ray.intersectObjects([clipHelper,clipArrow.cone,clipArrowBack.cone],false).length) return;
+  focusClipGizmo();
 });
-renderer.domElement.addEventListener("pointermove",e=>{
-  if(!clipDragging||!clipBase) return;
-  const n=clipPlane.normal;
-  const seg0=clipBase.center.clone().addScaledVector(n,-clipBase.radius);
-  const seg1=clipBase.center.clone().addScaledVector(n, clipBase.radius);
-  const onSeg=new THREE.Vector3();
-  rayFromEvent(e).distanceSqToSegment(seg0,seg1,null,onSeg);
-  clipPosFrac=THREE.MathUtils.clamp(onSeg.sub(clipBase.center).dot(n)/clipBase.radius,-1,1);
-  $("clippos").value=clipPosFrac;
-  clipUpdate();
-});
-function clipDragEnd(){ if(clipDragging){ clipDragging=false; controls.enabled=true; } }
-renderer.domElement.addEventListener("pointerup",clipDragEnd);
-renderer.domElement.addEventListener("pointercancel",clipDragEnd);
 
 /* ------------------------------------------- timeline: viste + rotazione --
    I tre pulsanti della timeline fanno cose vere:
@@ -1244,8 +1313,7 @@ $("tlnext").onclick=()=>applyView(bwuiViewIdx+1);
 $("tlplay").onclick=()=>{
   if(animAction){
     animPlaying=!animPlaying;
-    if(animPlaying){ animAction.paused=false; animAction.play(); }
-    else animAction.paused=true;
+    animActions.forEach(a=>{ if(animPlaying){ a.paused=false; a.play(); } else a.paused=true; });
     $("tlplay").classList.toggle("on",animPlaying);
     setPlayUI(animPlaying?"pause":"play",animPlaying?"Pausa":"Play");
     setStatus("Animazione "+(animPlaying?"in riproduzione":"in pausa"),"ok");
@@ -1636,7 +1704,11 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get clipOn(){return clipOn;},
   get clipConstant(){return clipPlane.constant;},
   get clipNormal(){return clipPlane.normal.toArray();},
-  get clipAnchorPos(){return clipAnchor.position.toArray();}};
+  get clipAnchorPos(){return clipAnchor.position.toArray();},
+  get clipTcOn(){return tcOnClip;}, get clipTcMode(){return clipTcMode;},
+  get clipArrowVisible(){return clipArrow.visible;},
+  get groundVisible(){return groundGroup.visible;},
+  get clipNames(){return window.__bwuiClipNames||[];}};
 
 
 /* ------------------------------------------------------ Foto -> Modello --
