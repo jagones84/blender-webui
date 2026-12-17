@@ -303,10 +303,13 @@ if("serviceWorker" in navigator){
         <button id="cliprotate" type="button">Ruota</button>
         <span style="color:var(--dim)">sul piano nel viewport</span></div>
       <div class="row"><span class="lbl">Asse</span>
-        <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select>
-        <button id="clipcenter" type="button">Centra piano</button></div>
+        <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select></div>
+      <div class="row"><button id="clipcenter" type="button">Centra piano</button>
+        <button id="clipflat" type="button">Piano dritto</button></div>
       <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
-      <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-60" max="60" step="1" value="0"><span id="cliprotv">0°</span></div>
+      <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-90" max="90" step="1" value="0"><span id="cliprotv">0°</span></div>
+      <div class="row"><span class="lbl">Rotazione</span><input type="range" id="clipspin" min="-180" max="180" step="1" value="0"><span id="clipspinv">0°</span></div>
+      <div class="row" style="color:var(--dim)"><span>Ruota il piano: Inclina = su/giù, Rotazione = destra/sinistra. Oppure usa Ruota nel gizmo e trascina gli anelli.</span></div>
       <div class="row" style="color:var(--dim)"><span>Nel viewport: piano arancione + FRECCIA GIALLA = la normale. Col gizmo sul piano: Sposta = scorri lungo la normale, Ruota = inclina il piano. Tocca il piano per riagganciare il gizmo. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
     </div>
     <div id="clipwarn" role="alert">Tutto tagliato dal piano di sezione — sposta il piano o disattivalo dal pannello Sezione</div>
@@ -1246,7 +1249,7 @@ $("ghostalpha").oninput=()=>{
 
 /* sezione (slice): un THREE.Plane condiviso da tutti i materiali */
 const clipPlane=new THREE.Plane(new THREE.Vector3(-1,0,0),0);
-let clipOn=false, clipAxis="X", clipTilt=0, clipPosFrac=0, clipDist=0, clipBase=null;
+let clipOn=false, clipAxis="X", clipTilt=0, clipSpin=0, clipPosFrac=0, clipDist=0, clipBase=null;
 const clipAnchor=new THREE.Object3D(); clipAnchor.name="__bwui_clipanchor"; scene3.add(clipAnchor);
 const clipHelper=new THREE.Mesh(new THREE.PlaneGeometry(1,1),
   new THREE.MeshBasicMaterial({color:0xea7600,transparent:true,opacity:0.16,
@@ -1261,14 +1264,41 @@ const clipArrow=new THREE.ArrowHelper(new THREE.Vector3(0,0,1),new THREE.Vector3
 clipArrow.name="__bwui_cliparrow"; clipArrow.visible=false; clipAnchor.add(clipArrow);
 const clipArrowBack=new THREE.ArrowHelper(new THREE.Vector3(0,0,-1),new THREE.Vector3(),0.6,0xb3541e,0.24,0.14);
 clipArrowBack.name="__bwui_cliparrowback"; clipArrowBack.visible=false; clipAnchor.add(clipArrowBack);
-function clipNormalVec(){
+/* Frame della sezione: asse base b (dal selettore Asse), asse di
+   inclinazione t = b x up (fallback X per b = Y), asse di rotazione
+   s = t x b. Normale = R_s(spin) * R_t(tilt) * b: con tilt in
+   [-90,90] e spin in [-180,180] la normale copre TUTTA la sfera,
+   ogni direzione, non un solo piano di inclinazione. Unica fonte di
+   verita: (clipAxis, clipTilt, clipSpin); il gizmo scrive gli stessi
+   valori via clipSyncFromNormal, gli slider li leggono/scrivono. */
+function clipFrame(){
   const b={X:new THREE.Vector3(1,0,0),Y:new THREE.Vector3(0,1,0),Z:new THREE.Vector3(0,0,1)}[clipAxis].clone();
-  if(clipTilt){
-    let r=new THREE.Vector3().crossVectors(b,new THREE.Vector3(0,1,0));
-    if(r.lengthSq()<1e-6) r.set(1,0,0); else r.normalize();
-    b.applyAxisAngle(r,THREE.MathUtils.degToRad(clipTilt));
-  }
-  return b;
+  let t=new THREE.Vector3().crossVectors(b,new THREE.Vector3(0,1,0));
+  if(t.lengthSq()<1e-6) t.set(1,0,0); else t.normalize();
+  const s=new THREE.Vector3().crossVectors(t,b).normalize();
+  return {b,t,s};
+}
+function clipNormalVec(){
+  const {b,t,s}=clipFrame();
+  const n=b.applyAxisAngle(t,THREE.MathUtils.degToRad(clipTilt));
+  if(clipSpin) n.applyAxisAngle(s,THREE.MathUtils.degToRad(clipSpin));
+  return n.normalize();
+}
+/* Gizmo -> pannello: decompone la normale n (letta dall'ancora dopo un
+   drag del TransformControls) in (clipTilt, clipSpin) nel frame
+   corrente e aggiorna slider ed etichette. Senza questo passaggio gli
+   slider restavano fermi e il primo clipUpdate (es. toccando
+   Posizione) cancellava in silenzio la rotazione fatta col gizmo. */
+function clipSyncFromNormal(n){
+  const {b,t,s}=clipFrame();
+  clipTilt=THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(n.dot(s),-1,1)));
+  const m=b.clone().applyAxisAngle(t,THREE.MathUtils.degToRad(clipTilt));
+  const mp=m.clone().addScaledVector(s,-m.dot(s));
+  const np=n.clone().addScaledVector(s,-n.dot(s));
+  if(mp.lengthSq()>1e-6&&np.lengthSq()>1e-6)
+    clipSpin=THREE.MathUtils.radToDeg(Math.atan2(new THREE.Vector3().crossVectors(mp,np).dot(s),mp.dot(np)));
+  $("cliprot").value=Math.round(clipTilt); $("cliprotv").textContent=Math.round(clipTilt)+"°";
+  $("clipspin").value=Math.round(clipSpin); $("clipspinv").textContent=Math.round(clipSpin)+"°";
 }
 function clipComputeBase(){
   const b=subjectBox()||modelCenter(); if(!b) return false;
@@ -1337,13 +1367,18 @@ $("clipchk").onchange=()=>{
 $("clipaxis").onchange=()=>{ clipAxis=$("clipaxis").value; if(clipOn) clipUpdate(); };
 $("clippos").oninput=()=>{ clipPosFrac=+$("clippos").value; if(clipOn) clipUpdate(); };
 $("cliprot").oninput=()=>{ clipTilt=+$("cliprot").value; $("cliprotv").textContent=clipTilt+"°"; if(clipOn) clipUpdate(); };
+$("clipspin").oninput=()=>{ clipSpin=+$("clipspin").value; $("clipspinv").textContent=clipSpin+"°"; if(clipOn) clipUpdate(); };
 $("clipcenter").onclick=()=>{ clipPosFrac=0; $("clippos").value=0; if(clipOn) clipUpdate(); };
+$("clipflat").onclick=()=>{ clipTilt=0; clipSpin=0; $("cliprot").value=0; $("cliprotv").textContent="0°";
+  $("clipspin").value=0; $("clipspinv").textContent="0°"; if(clipOn) clipUpdate();
+  setStatus("Sezione: piano dritto, normale "+clipAxis,"ok"); };
 /* --- sezione v2: gizmo ufficiale sul piano (pattern xeokit showControl /
    KISTERS handle ausiliari: il piano si afferra e si muove/ruota in vista) -- */
 function clipFromAnchor(){
   if(!clipBase) return;
   const n=new THREE.Vector3(0,0,1).applyQuaternion(clipAnchor.quaternion).normalize();
   clipPlane.setFromNormalAndCoplanarPoint(n,clipAnchor.position);
+  clipSyncFromNormal(n);
   clipDist=clipAnchor.position.clone().sub(clipBase.center).dot(n);
   clipPosFrac=THREE.MathUtils.clamp(clipDist/clipBase.radius,-1,1);
   $("clippos").value=clipPosFrac;
@@ -1800,6 +1835,7 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get clipOn(){return clipOn;},
   get clipConstant(){return clipPlane.constant;},
   get clipNormal(){return clipPlane.normal.toArray();},
+  get clipTilt(){return clipTilt;}, get clipSpin(){return clipSpin;},
   get clipAnchorPos(){return clipAnchor.position.toArray();},
   get clipTcOn(){return tcOnClip;}, get clipTcMode(){return clipTcMode;},
   get clipArrowVisible(){return clipArrow.visible;},
