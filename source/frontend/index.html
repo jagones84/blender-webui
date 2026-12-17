@@ -298,10 +298,6 @@ if("serviceWorker" in navigator){
     <div id="sectionpanel">
       <div class="sphead"><span>Sezione (slice)</span><button class="iconbtn spx" id="sectionclose" type="button" title="Chiudi pannello sezione"></button></div>
       <div class="row"><label style="width:auto;color:var(--dim)"><input type="checkbox" id="clipchk"> Piano di sezione attivo</label></div>
-      <div class="row"><span class="lbl">Gizmo</span>
-        <button id="clipmove" type="button" class="primary">Sposta</button>
-        <button id="cliprotate" type="button">Ruota</button>
-        <span style="color:var(--dim)">sul piano nel viewport</span></div>
       <div class="row"><span class="lbl">Asse</span>
         <select id="clipaxis"><option value="X">Normale X</option><option value="Y">Normale Y</option><option value="Z">Normale Z</option></select></div>
       <div class="row"><button id="clipcenter" type="button">Centra piano</button>
@@ -309,8 +305,8 @@ if("serviceWorker" in navigator){
       <div class="row"><span class="lbl">Posizione</span><input type="range" id="clippos" min="-1" max="1" step="0.01" value="0"><span id="clipposv">0</span></div>
       <div class="row"><span class="lbl">Inclinazione</span><input type="range" id="cliprot" min="-90" max="90" step="1" value="0"><span id="cliprotv">0°</span></div>
       <div class="row"><span class="lbl">Rotazione</span><input type="range" id="clipspin" min="-180" max="180" step="1" value="0"><span id="clipspinv">0°</span></div>
-      <div class="row" style="color:var(--dim)"><span>Ruota il piano: Inclina = su/giù, Rotazione = destra/sinistra. Oppure usa Ruota nel gizmo e trascina gli anelli.</span></div>
-      <div class="row" style="color:var(--dim)"><span>Nel viewport: piano arancione + FRECCIA GIALLA = la normale. Col gizmo sul piano: Sposta = scorri lungo la normale, Ruota = inclina il piano. Tocca il piano per riagganciare il gizmo. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Trascina le frecce per spostare il piano, gli anelli per ruotarlo. Dal pannello: valori precisi.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Nel viewport: piano arancione + FRECCIA GIALLA = la normale. Sul piano c'è UN gizmo solo, frecce e anelli insieme sugli stessi assi: frecce = sposta, anelli = ruota. Inclina = su/giù, Rotazione = destra/sinistra. Solo anteprima viewport: non modifica il file .blend né il render.</span></div>
     </div>
     <div id="clipwarn" role="alert">Tutto tagliato dal piano di sezione — sposta il piano o disattivalo dal pannello Sezione</div>
     <div class="timeline">
@@ -702,27 +698,62 @@ controls.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN};
 const tc=new TransformControls(camera3,renderer.domElement);
 tc.setSize(1.2);                    // maniglie un po' piu' grandi: touch
 scene3.add(tc);
+/* Gizmo UNICO della sezione (John 2026-12-17): un SECONDO
+   TransformControls (tcR, solo rotate) agganciato alla STESSA ancora del
+   piano insieme a tc (translate): frecce e anelli visibili e attivi
+   CONTEMPORANEAMENTE, sugli stessi assi — niente piu' commutazione
+   Sposta/Ruota dal pannello, dalla figura si fa tutto. Coordinamento:
+   in three r160 "dragging" e' una proprieta' con setter che emette
+   "dragging-changed" in modo SINCRONO dentro il pointerdown, quindi
+   quando un controllo inizia il drag il listener disabilita l'altro
+   PRIMA che il suo handler pointerdown giri sullo stesso evento; a fine
+   drag lo riabilita. Fuori dalla sezione tcR resta scollegato e
+   disabilitato: non interferisce mai col gizmo degli oggetti. */
+const tcR=new TransformControls(camera3,renderer.domElement);
+tcR.setSize(1.2);
+tcR.enabled=false;
+scene3.add(tcR);
+const CLIP_GIZMO_SIZE=1.45;   // sul piano: maniglie grandi, prendibili col dito
+function anyGizmoDragging(){ return tc.dragging||tcR.dragging; }
 let tcDirty=false;
-/* sezione v2: quando tcOnClip e vero, il gizmo ufficiale e agganciato
+/* sezione: quando tcOnClip e vero, i gizmo ufficiali sono agganciati
    all ancora del piano di sezione (clipAnchorRef, impostato dal blocco
-   sezione piu sotto) invece che a un oggetto della scena: Sposta/Ruota
-   manipolano piano e normale. Dichiarati QUI (prima di syncGizmo) perche
-   syncGizmo puo girare prima del blocco sezione. */
-let tcOnClip=false, clipTcMode="translate", clipAnchorRef=null;
+   sezione piu sotto) invece che a un oggetto della scena: tc trasla e
+   tcR ruota l'ancora, insieme. Dichiarati QUI (prima di syncGizmo)
+   perche syncGizmo puo girare prima del blocco sezione. clipTcMode
+   resta come informazione per i test: col gizmo unico vale "combined". */
+let tcOnClip=false, clipTcMode="combined", clipAnchorRef=null;
 tc.addEventListener("dragging-changed",e=>{
-  controls.enabled=!e.value;
-  if(e.value) desiredTarget=null;   // niente retarget dell'orbita durante il drag
+  controls.enabled=!e.value&&!tcR.dragging;
+  if(e.value){ desiredTarget=null; tcR.enabled=false; }   // niente retarget dell'orbita durante il drag; l'altro gizmo non parte sullo stesso pointerdown
+  else if(tcOnClip) tcR.enabled=true;
 });
+tcR.addEventListener("dragging-changed",e=>{
+  controls.enabled=!e.value&&!tc.dragging;
+  if(e.value){ desiredTarget=null; tc.enabled=false; }
+  else if(tcOnClip) tc.enabled=true;
+});
+tcR.addEventListener("objectChange",()=>{ if(clipAnchorRef&&tcR.object===clipAnchorRef) clipFromAnchor(); });
 tc.addEventListener("objectChange",()=>{ tcDirty=true; });
 tc.addEventListener("mouseUp",()=>{ persistGizmo(); });
 const GIZMO_MODES={move:"translate",transform:"translate",rotate:"rotate",scale:"scale"};
 function syncGizmo(){
   if(tcOnClip&&clipAnchorRef){
     if(tc.object!==clipAnchorRef) tc.attach(clipAnchorRef);
-    if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
+    if(tc.getMode()!=="translate") tc.setMode("translate");
     if(tc.space!=="local") tc.setSpace("local");   // Z locale = normale del piano (la freccia): trascini LUNGO la normale
+    /* gizmo unico: ANCHE gli anelli di rotazione (tcR) sulla stessa
+       ancora, stesso spazio locale — frecce e anelli insieme, sempre */
+    if(tcR.object!==clipAnchorRef) tcR.attach(clipAnchorRef);
+    if(tcR.getMode()!=="rotate") tcR.setMode("rotate");
+    if(tcR.space!=="local") tcR.setSpace("local");
+    if(!tcR.dragging) tcR.enabled=true;
+    tc.setSize(CLIP_GIZMO_SIZE); tcR.setSize(CLIP_GIZMO_SIZE);
     return;
   }
+  if(tcR.object) tcR.detach();
+  tcR.enabled=false;
+  tc.setSize(1.2);
   const node=selected?nodeByName[selected]:null;
   const mode=GIZMO_MODES[activeTool];
   if(node&&mode){
@@ -943,7 +974,7 @@ const activePointers=new Set(); let gestureMulti=false;
 renderer.domElement.addEventListener("pointerdown",e=>{
   activePointers.add(e.pointerId);
   if(activePointers.size>1){ gestureMulti=true; desiredTarget=null; downPos=null; return; }
-  if(tc.dragging) return;                    // il drag e' del gizmo, non dell'orbita
+  if(anyGizmoDragging()) return;             // il drag e' del gizmo, non dell'orbita
   if(activeTool==="annotate"||activeTool==="measure") return;  // niente retarget/select: il gesto e' dello strumento
   downPos=[e.clientX,e.clientY];
   /* Centro di rotazione = punto toccato (chiarimento John 2026-12-17):
@@ -976,7 +1007,7 @@ renderer.domElement.parentNode.addEventListener("pointerdown",e=>{
   capPointers++;
   if(capPointers>1) return;              // secondo dito: gesto pan/pinch, niente pivot
   if(e.target!==renderer.domElement) return;
-  if(tc.dragging) return;
+  if(anyGizmoDragging()) return;
   if(activeTool!=="select") return;
   const hit=pickPoint(e);
   if(!hit) return;                       // sfondo: il centro resta dov'e'
@@ -1036,7 +1067,7 @@ function placeCursor(point){
 renderer.domElement.addEventListener("pointerdown", e => {
   if(e.button !== undefined && e.button > 0) return;
   if(activePointers.size > 1){ cursorDrag = false; return; }
-  if(tc.dragging) return;
+  if(anyGizmoDragging()) return;
   if(activeTool === "cursor"){
     const hit = pickPoint(e);
     if(hit){ placeCursor(hit.point.clone()); cursorDrag = true;
@@ -1098,7 +1129,7 @@ $("clearanno").onclick=()=>{
 };
 renderer.domElement.addEventListener("pointerdown", e => {
   if(e.button !== undefined && e.button > 0) return;
-  if(activePointers.size > 1 || tc.dragging) return;
+  if(activePointers.size > 1 || anyGizmoDragging()) return;
   if(activeTool !== "annotate") return;
   const p0=annoStartPoint(e); if(!p0) return;
   annoPlane=new THREE.Plane().setFromNormalAndCoplanarPoint(
@@ -1147,7 +1178,7 @@ function clearMeasure(){
 $("measureclear").onclick=()=>{ clearMeasure(); setStatus("Misura azzerata","ok"); };
 renderer.domElement.addEventListener("pointerdown", e => {
   if(e.button !== undefined && e.button > 0) return;
-  if(activePointers.size > 1 || tc.dragging) return;
+  if(activePointers.size > 1 || anyGizmoDragging()) return;
   if(activeTool !== "measure") return;
   const hit=pickPoint(e);
   if(!hit){ setStatus("Misura: tocca un punto sul modello","err"); return; }
@@ -1361,7 +1392,7 @@ $("clipchk").onchange=()=>{
     $("sectionpanel").classList.remove("on");
     const sb0=$("sectionbtn"); if(sb0){ sb0.classList.remove("on"); sb0.setAttribute("aria-pressed","false"); } }
   else{ tcOnClip=false; if(tc.object===clipAnchor) tc.detach(); refreshClipping(); syncGizmo(); }
-  setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): gizmo sul piano — Sposta lungo la freccia gialla, Ruota per inclinare")
+  setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): gizmo unico sul piano — frecce per spostare, anelli per ruotare")
                   :"Sezione spenta: modello intero", clipOn?"":"ok");
 };
 $("clipaxis").onchange=()=>{ clipAxis=$("clipaxis").value; if(clipOn) clipUpdate(); };
@@ -1387,32 +1418,18 @@ function clipFromAnchor(){
 function focusClipGizmo(){
   if(!clipOn) return;
   tcOnClip=true;
-  if(tc.object!==clipAnchor) tc.attach(clipAnchor);
-  if(tc.getMode()!==clipTcMode) tc.setMode(clipTcMode);
-  if(tc.space!=="local") tc.setSpace("local");
+  syncGizmo();   // aggancia ENTRAMBI i controlli all'ancora: gizmo unico
 }
-function setClipTcMode(m){
-  clipTcMode=m;
-  $("sectionpanel").classList.remove("on");
-  const sb1=$("sectionbtn"); if(sb1){ sb1.classList.remove("on"); sb1.setAttribute("aria-pressed","false"); }
-  $("clipmove").classList.toggle("primary",m==="translate");
-  $("cliprotate").classList.toggle("primary",m==="rotate");
-  focusClipGizmo();
-  setStatus(m==="translate"?"Sezione: gizmo in modalita Sposta — trascina la freccia lungo la normale"
-                           :"Sezione: gizmo in modalita Ruota — trascina un anello per inclinare il piano","");
-}
-$("clipmove").onclick=()=>setClipTcMode("translate");
-$("cliprotate").onclick=()=>setClipTcMode("rotate");
 tc.addEventListener("objectChange",()=>{ if(tc.object===clipAnchor) clipFromAnchor(); });
-/* tap sul piano o sulla freccia-normale -> il gizmo ufficiale si aggancia
-   all'ancora del piano (focusClipGizmo): da li' Sposta/Ruota sono i drag
-   del TransformControls, come per gli oggetti. Il vecchio drag custom del
-   piano (scorrimento lungo la normale via Ray.distanceSqToSegment) e'
-   stato rimosso: un solo meccanismo di drag in tutta l'app, quello
-   ufficiale three.js. */
+/* tap sul piano o sulla freccia-normale -> il gizmo unico si aggancia
+   all'ancora del piano (focusClipGizmo): da li' frecce (trasla) e anelli
+   (ruota) sono i drag dei TransformControls, come per gli oggetti. Il
+   vecchio drag custom del piano (scorrimento lungo la normale via
+   Ray.distanceSqToSegment) e' stato rimosso: un solo meccanismo di drag
+   in tutta l'app, quello ufficiale three.js. */
 renderer.domElement.addEventListener("pointerdown",e=>{
   if(e.button!==undefined&&e.button>0) return;
-  if(!clipOn||activePointers.size>1||tc.dragging) return;
+  if(!clipOn||activePointers.size>1||anyGizmoDragging()) return;
   if(activeTool==="annotate"||activeTool==="measure") return;
   const r=renderer.domElement.getBoundingClientRect();
   const nd=new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
@@ -1466,7 +1483,7 @@ function resize(){
 }
 new ResizeObserver(resize).observe(container); resize();
 (function loop(){ requestAnimationFrame(loop);
-  if(desiredTarget && !tc.dragging){        // transizione dolce del target
+  if(desiredTarget && !anyGizmoDragging()){  // transizione dolce del target
     controls.target.lerp(desiredTarget,0.2);
     if(controls.target.distanceTo(desiredTarget)<0.0005) desiredTarget=null;
   }
@@ -1814,6 +1831,9 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
   get activeTool(){return activeTool;}, setActiveTool,
   get selectedName(){return selected;},
   get tc(){return tc;}, get tcMode(){return tc.getMode();},
+  get tcR(){return tcR;}, get tcRMode(){return tcR.getMode();},
+  get tcRAttached(){return tcR.object?tcR.object.name:null;},
+  get anyDragging(){return anyGizmoDragging();},
   get tcAttached(){return tc.object?tc.object.name:null;},
   get annoCount(){return annoGroup.children.length;},
   get annoPoints(){return annoGroup.children.reduce((s,c)=>s+(c.geometry?c.geometry.attributes.position.count:0),0);},
