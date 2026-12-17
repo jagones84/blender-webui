@@ -1233,7 +1233,12 @@ $("clipchk").onchange=()=>{
     setStatus("Sezione: nessun modello caricato","err");
     $("clipchk").checked=false; clipOn=false; refreshClipping(); return;
   }
-  if(clipOn){ clipUpdate(); refreshClipping(); focusClipGizmo(); }
+  if(clipOn){ clipUpdate(); refreshClipping(); focusClipGizmo();
+    /* il pannello (sinistra, ~262px) coprirebbe il gizmo al centro dello
+       schermo: si chiude da solo, il piano si manipola in vista.
+       Riaprilo dal rail per preset/slider. */
+    $("sectionpanel").classList.remove("on");
+    const sb0=$("sectionbtn"); if(sb0){ sb0.classList.remove("on"); sb0.setAttribute("aria-pressed","false"); } }
   else{ tcOnClip=false; if(tc.object===clipAnchor) tc.detach(); refreshClipping(); syncGizmo(); }
   setStatus(clipOn?("Sezione attiva (normale "+clipAxis+"): gizmo sul piano — Sposta lungo la freccia gialla, Ruota per inclinare")
                   :"Sezione spenta: modello intero", clipOn?"":"ok");
@@ -1261,6 +1266,8 @@ function focusClipGizmo(){
 }
 function setClipTcMode(m){
   clipTcMode=m;
+  $("sectionpanel").classList.remove("on");
+  const sb1=$("sectionbtn"); if(sb1){ sb1.classList.remove("on"); sb1.setAttribute("aria-pressed","false"); }
   $("clipmove").classList.toggle("primary",m==="translate");
   $("cliprotate").classList.toggle("primary",m==="rotate");
   focusClipGizmo();
