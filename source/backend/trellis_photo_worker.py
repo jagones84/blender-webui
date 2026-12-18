@@ -144,6 +144,40 @@ def _use_local_rembg():
     rembg_mod.BiRefNet = _LocalRmbg
 
 
+def _patch_dinov3_features():
+    """Adapt the pipeline's DINOv3 feature extractor to the installed
+    transformers API.
+
+    trellis2/modules/image_feature_extractor.py
+    (DinoV3FeatureExtractor.extract_features) was written against an older
+    transformers where DINOv3ViTModel exposed rope_embeddings() and the
+    encoder layers as self.layer. transformers 5.27.1 renamed these to
+    rotary_emb() and nested the layers under self.model.model.layer, so the
+    extractor died with "'DINOv3ViTModel' object has no attribute
+    'rope_embeddings'" during the image-encoding step. Reproduce the original
+    math (cls + register + patch tokens through every encoder layer with
+    RoPE, then the parameter-free F.layer_norm) using whatever attribute
+    names the installed version offers, so the same patch works on both."""
+    import torch.nn.functional as F
+    from trellis2.modules import image_feature_extractor as ife
+
+    def extract_features(self, image):
+        image = image.to(self.model.embeddings.patch_embeddings.weight.dtype)
+        hidden_states = self.model.embeddings(image, bool_masked_pos=None)
+        rotary = getattr(self.model, "rotary_emb", None) \
+            or getattr(self.model, "rope_embeddings")
+        position_embeddings = rotary(image)
+        layers = getattr(self.model, "layer", None)
+        if layers is None:
+            layers = self.model.model.layer  # DINOv3ViTModel -> encoder
+        for layer_module in layers:
+            hidden_states = layer_module(
+                hidden_states, position_embeddings=position_embeddings)
+        return F.layer_norm(hidden_states, hidden_states.shape[-1:])
+
+    ife.DinoV3FeatureExtractor.extract_features = extract_features
+
+
 def get_pipeline():
     global _PIPELINE, _PIPELINE_ERROR
     if _PIPELINE is None:
@@ -154,6 +188,7 @@ def get_pipeline():
                                % _PIPELINE_ERROR)
         from trellis2.pipelines import Trellis2ImageTo3DPipeline
         _use_local_rembg()
+        _patch_dinov3_features()
         log("loading pipeline %s ..." % MODEL_ID)
         t0 = time.time()
         try:
