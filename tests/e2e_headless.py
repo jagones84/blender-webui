@@ -451,7 +451,7 @@ async def main():
         test_img = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs", "render.png")
         await c.send("DOM.setFileInputFiles", files=[test_img], nodeId=q["nodeId"])
         await asyncio.sleep(1.5)
-        prev_shown = await c.eval("getComputedStyle(document.querySelector('#photopreview')).display")
+        thumb_n = await c.eval("document.querySelectorAll('#photothumbs .thumb').length")
         await c.eval("document.querySelector('#photosubmit').click()")
         job_ok = await c.wait_for(
             "document.querySelector('#photojobs') && /pending|in coda|queue/i.test(document.querySelector('#photojobs').textContent)",
@@ -464,8 +464,8 @@ async def main():
         s7 = await c.shot("07_photo_back_to_3d")
         cf7 = content_fraction(s7)
         report("7 PHOTO REGRESSION: model still visible after photo submit",
-               job_ok and mc > 50 and cf7 > 0.02,
-               f"preview={prev_shown} job_listed={job_ok} meshes={mc} content={cf7:.3f}")
+               job_ok and mc > 50 and cf7 > 0.02 and thumb_n >= 1,
+               f"thumbs={thumb_n} job_listed={job_ok} meshes={mc} content={cf7:.3f}")
 
         # ---- 8. scene switch ----------------------------------------------
         await api("save_copy", {"name": "e2e_copy.blend"})

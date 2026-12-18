@@ -161,7 +161,27 @@ if("serviceWorker" in navigator){
   #gesturehelp b{color:var(--txt)}
   #gesturehelp .ghx{position:absolute;top:3px;right:3px;width:22px;height:22px;padding:3px}
   #gesturehelp.gone{display:none}
-  #photopreview{display:none;max-width:100%;border-radius:8px;border:1px solid var(--line)}
+  /* Foto -> Modello: card + griglia di miniature (una per vista caricata).
+     Sostituisce la vecchia anteprima a tutta larghezza, che copriva il
+     pannello e lasciava vedere solo la prima foto. */
+  .pcard{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+         padding:8px 9px;margin-bottom:8px}
+  .pnote{color:var(--dim);font-size:12px;line-height:1.45}
+  .pnote+.pnote{margin-top:4px}
+  .pnote b{color:var(--txt)}
+  .thumbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));
+             gap:6px;margin:2px 0 8px}
+  .thumbgrid:empty{display:none;margin:0}
+  .thumb{position:relative;aspect-ratio:1/1;border-radius:8px;overflow:hidden;
+         border:1px solid var(--line);background:#1f1f1f}
+  .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .thumb .idx{position:absolute;left:3px;bottom:3px;background:rgba(0,0,0,.6);color:#fff;
+              font-size:10px;padding:1px 5px;border-radius:999px}
+  .thumb .rm{position:absolute;top:2px;right:2px;width:20px;height:20px;padding:0;border:none;
+             border-radius:50%;background:rgba(0,0,0,.62);color:#fff;font-size:13px;line-height:1;
+             cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .thumb .rm:hover{background:#8a4444}
+  #photojobs .empty{color:var(--dim);font-size:12px;padding:3px 0}
   .jobrow{padding:3px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
   #statuspill{position:absolute;left:10px;bottom:8px;z-index:10;background:var(--glass);
             backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:999px;
@@ -554,16 +574,18 @@ if("serviceWorker" in navigator){
 
       <div id="photopanel">
       <h4>Foto → Modello</h4>
-      <div class="row" style="color:var(--dim)"><span>Scatta o scegli una o più foto (max 8):
-        il modellino AI viene generato sul DGX da <b>TRELLIS.2</b> unendo insieme
-        <b>tutte le viste</b> caricate in un unico modello 3D. Quando è pronto trovi la scena
-        nell'elenco scene.</span></div>
-      <div class="row" style="color:var(--dim)"><span>Consigli di scatto: 3–4 foto da
-        angolazioni diverse (fronte, lato, retro, dall'alto), oggetto intero e centrato,
-        sfondo pulito, luce uniforme senza ombre dure.</span></div>
-      <input type="file" id="photofile" accept="image/*" capture="environment" multiple style="display:none">
-      <div class="btnrow"><button id="photopick" class="primary">Scatta / scegli foto</button></div>
-      <img id="photopreview" alt="Anteprima foto">
+      <div class="pcard">
+        <div class="pnote">Aggiungi <b>3–4 foto dello stesso oggetto</b> da angolazioni diverse
+          (fronte, lato, retro, dall'alto): TRELLIS.2 le unisce in <b>un unico modello 3D</b> sul DGX.</div>
+        <div class="pnote">Oggetto intero e centrato, sfondo pulito, luce uniforme senza ombre dure.</div>
+      </div>
+      <input type="file" id="photofile" accept="image/*" multiple style="display:none">
+      <input type="file" id="photocam" accept="image/*" capture="environment" style="display:none">
+      <div class="btnrow">
+        <button id="photopick" class="primary">＋ Da galleria</button>
+        <button id="photocambtn">Fotocamera</button>
+      </div>
+      <div id="photothumbs" class="thumbgrid"></div>
       <div class="row" id="photocount" style="color:var(--dim)"></div>
       <div class="row"><input type="text" id="photoname" placeholder="nome del modellino (opzionale)"></div>
       <div class="btnrow"><button id="photosubmit" class="primary">Crea modellino</button></div>
@@ -2198,25 +2220,48 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
    invia, si mostra lo stato e si aggiorna la lista con polling leggero. */
 /* Una o più foto: il worker TRELLIS.2 unisce tutte le viste caricate in un
    unico modellino 3D (dichiarato nel pannello e qui). */
-let photoItems=[]; // [{name, data}]
-$("photopick").onclick=()=>$("photofile").click();
-$("photofile").onchange=()=>{
-  const files=[...($("photofile").files||[])]; if(!files.length) return;
-  photoItems=[];
-  let firstData=null, pending=files.length;
-  files.forEach(f=>{
+let photoItems=[]; // [{name, data}] — una voce per vista dello stesso oggetto
+const PHOTO_MAX=8;
+function renderPhotoThumbs(){
+  const box=$("photothumbs"); box.innerHTML="";
+  photoItems.forEach((p,i)=>{
+    const t=document.createElement("div"); t.className="thumb";
+    const im=document.createElement("img"); im.src=p.data;
+    im.alt=p.name||("foto "+(i+1)); t.append(im);
+    const ix=document.createElement("span"); ix.className="idx"; ix.textContent=(i+1); t.append(ix);
+    const rm=document.createElement("button"); rm.type="button"; rm.className="rm";
+    rm.textContent="\u00d7"; rm.title="Rimuovi foto "+(i+1);
+    rm.setAttribute("aria-label","Rimuovi foto "+(i+1));
+    rm.onclick=()=>{ photoItems.splice(i,1); renderPhotoThumbs(); };
+    t.append(rm); box.append(t);
+  });
+  const n=photoItems.length;
+  $("photocount").textContent = n>1
+    ? (n+" foto selezionate \u00b7 unite in un unico modello 3D")
+    : (n===1 ? "1 foto selezionata \u00b7 per un modello migliore aggiungi altre angolazioni" : "");
+  /* L'input file non deve conservare i file: cosi' riselezionare la stessa
+     foto ri-scatta onchange (accumula, non azzera). */
+  $("photofile").value=""; $("photocam").value="";
+}
+function addPhotoFiles(files){
+  const list=[...files]; if(!list.length) return;
+  const room=PHOTO_MAX-photoItems.length;
+  if(room<=0){ setStatus("Massimo "+PHOTO_MAX+" foto","err"); return; }
+  const take=list.slice(0,room);
+  if(take.length<list.length) setStatus("Aggiunte "+take.length+" foto (max "+PHOTO_MAX+")","err");
+  let pending=take.length;
+  take.forEach(f=>{
     const rd=new FileReader();
     rd.onload=()=>{ photoItems.push({name:f.name||"photo.jpg", data:rd.result});
-      if(!firstData) firstData=rd.result;
-      if(--pending===0){
-        const im=$("photopreview"); im.src=firstData; im.style.display="block";
-        $("photocount").textContent=photoItems.length>1
-          ? photoItems.length+" foto selezionate: verranno unite in un unico modello 3D"
-          : "";
-      } };
+      if(--pending===0) renderPhotoThumbs(); };
     rd.readAsDataURL(f);
   });
-};
+}
+$("photopick").onclick=()=>$("photofile").click();
+$("photocambtn").onclick=()=>$("photocam").click();
+$("photofile").onchange=()=>addPhotoFiles($("photofile").files);
+$("photocam").onchange=()=>addPhotoFiles($("photocam").files);
+renderPhotoThumbs();
 $("photosubmit").onclick=async()=>{
   if(!photoItems.length){ setStatus("Prima scatta o scegli una foto","err"); return; }
   setBusy(true); setStatus("Invio foto in coda \u2026");
@@ -2228,12 +2273,9 @@ $("photosubmit").onclick=async()=>{
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||("HTTP "+r.status));
     setStatus("Foto in coda (job "+j.job.id+"): TRELLIS.2 unirà le viste in un unico modellino","ok");
-    /* Reset del form: senza, anteprima e dati delle foto appena inviate
-       restavano nel pannello e gli stessi file non erano riselezionabili
-       (l'input file non ri-scatta onchange per gli stessi file). */
-    photoItems=[]; $("photofile").value="";
-    $("photocount").textContent="";
-    $("photopreview").style.display="none"; $("photopreview").removeAttribute("src");
+    /* Reset del form: senza, i dati delle foto appena inviate restavano nel
+       pannello. renderPhotoThumbs() svuota griglia, contatore e input file. */
+    photoItems=[]; renderPhotoThumbs();
     refreshPhotoJobs();
   }catch(e){ setStatus("Errore invio foto: "+e.message,"err"); }
   finally{ setBusy(false); }
@@ -2243,7 +2285,8 @@ async function refreshPhotoJobs(){
     const r=await fetch("/api/photo_jobs"); const j=await r.json();
     const box=$("photojobs"); box.innerHTML="";
     const jobs=j.jobs||[];
-    if(!jobs.length){ box.textContent="Nessun job in coda."; return; }
+    if(!jobs.length){ const e=document.createElement("div"); e.className="empty";
+      e.textContent="Nessun job in coda."; box.append(e); return; }
     jobs.slice(0,8).forEach(job=>{
       const d=document.createElement("div"); d.className="jobrow";
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
