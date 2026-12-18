@@ -100,6 +100,50 @@ _PIPELINE = None
 _PIPELINE_ERROR = None
 
 
+def local_cutout(image):
+    """Local foreground cutout: rembg (u2net ONNX, no HF gate) -> RGBA with
+    a real alpha channel, which is what the pipeline consumes. Raises if the
+    cutout cannot be built: a job that silently reconstructs the raw photo
+    (background included) would produce a wrong model."""
+    from rembg import remove
+    out = remove(image.convert("RGB"))
+    if out.mode != "RGBA":
+        out = out.convert("RGBA")
+    return out
+
+
+def _use_local_rembg():
+    """Make the pipeline use the local cutout instead of the gated model.
+
+    pipeline.json sets rembg_model = BiRefNet(briaai/RMBG-2.0). That repo is
+    manually gated: HTTP 403 "you are not in the authorized list" even with a
+    valid HF read token, so from_pretrained() (which builds it eagerly, line
+    trellis2/pipelines/trellis2_image_to_3d.py:105) dies before any
+    generation. This worker always hands the pipeline an RGBA cutout (alpha
+    path -> the model is never called), so replacing the class with
+    local_cutout() removes the gate without changing what reaches the
+    sampler."""
+    from trellis2.pipelines import rembg as rembg_mod
+
+    class _LocalRmbg:
+        def __init__(self, model_name=None):
+            self.model_name = model_name  # kept for traceability only
+
+        def to(self, device):
+            return self
+
+        def cuda(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def __call__(self, image):
+            return local_cutout(image)
+
+    rembg_mod.BiRefNet = _LocalRmbg
+
+
 def get_pipeline():
     global _PIPELINE, _PIPELINE_ERROR
     if _PIPELINE is None:
@@ -109,6 +153,7 @@ def get_pipeline():
             raise RuntimeError("pipeline load previously failed: %s"
                                % _PIPELINE_ERROR)
         from trellis2.pipelines import Trellis2ImageTo3DPipeline
+        _use_local_rembg()
         log("loading pipeline %s ..." % MODEL_ID)
         t0 = time.time()
         try:
@@ -121,19 +166,6 @@ def get_pipeline():
     return _PIPELINE
 
 
-def _remove_background(image):
-    """Local background removal (rembg, BRIA RMBG ONNX from the rembg
-    project mirror — no HF gate). Returns an RGBA image: the pipeline
-    then takes its alpha path and never touches the gated
-    briaai/RMBG-2.0 weights. On any failure, returns the original."""
-    try:
-        from rembg import remove
-        return remove(image.convert("RGB"))
-    except Exception as e:
-        log("rembg failed (%s); passing original photo" % e)
-        return image
-
-
 def run_trellis(photo_path, glb_path):
     import o_voxel
     from PIL import Image
@@ -141,7 +173,7 @@ def run_trellis(photo_path, glb_path):
     image = Image.open(photo_path)
     if image.mode not in ("RGB", "RGBA"):
         image = image.convert("RGB")
-    image = _remove_background(image)
+    image = local_cutout(image)
     mesh = pipeline.run(image)[0]
     mesh.simplify(16777216)  # nvdiffrast limit, as in official example.py
     glb = o_voxel.postprocess.to_glb(
