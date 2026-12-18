@@ -183,6 +183,8 @@ if("serviceWorker" in navigator){
   .thumb .rm:hover{background:#8a4444}
   #photojobs .empty{color:var(--dim);font-size:12px;padding:3px 0}
   .jobrow{padding:3px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
+  .jobrow .del{color:#e08a8a;border-color:#5a3a3a}
+  .jobrow .del:hover{background:#43272a;color:#fff}
   #statuspill{position:absolute;left:10px;bottom:8px;z-index:10;background:var(--glass);
             backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:999px;
             padding:3px 11px;color:var(--dim);font-size:12px;max-width:55vw;
@@ -2302,6 +2304,25 @@ async function refreshPhotoJobs(){
       if(job.status==="done"&&job.render){ const b=document.createElement("button"); b.type="button";
         b.textContent="Render"; b.style.marginLeft="4px";
         b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/render"); d.append(b); }
+      /* Il modello generato va APERTO con un tocco: prima la riga mostrava
+         solo le immagini e l'operatore (2026-12-18) non trovava il risultato. */
+      if(job.status==="done"&&(job.blend||job.scene)){ const b=document.createElement("button"); b.type="button";
+        b.textContent="Apri modello"; b.style.marginLeft="4px";
+        b.onclick=async()=>{ try{ await openScene(job.blend||job.scene);
+            setStatus("Modello aperto: "+(job.blend||job.scene),"ok"); }
+          catch(e){ setStatus("Apri modello: "+e.message,"err"); } }; d.append(b); }
+      /* Cancella: elimina il job e il modello che ha prodotto (DELETE).
+         Prima non esisteva alcun modo di svuotare la coda dall'app. */
+      const del=document.createElement("button"); del.type="button"; del.className="del";
+      del.textContent="Cancella"; del.style.marginLeft="4px";
+      del.title="Elimina il job e il modello generato";
+      del.onclick=async()=>{
+        if(!confirm("Eliminare il job "+(job.name||job.id)+" e il modello generato?")) return;
+        try{ const r=await fetch("/api/photo_jobs/"+job.id,{method:"DELETE"}); const jr=await r.json();
+          if(!jr.ok) throw new Error(jr.error||("HTTP "+r.status));
+          setStatus("Job "+(job.name||job.id)+" cancellato","ok"); refreshPhotoJobs();
+        }catch(e){ setStatus("Errore cancellazione: "+e.message,"err"); } };
+      d.append(del);
       box.append(d);
     });
   }catch(e){ /* backend non pronto: riprova al prossimo giro */ }

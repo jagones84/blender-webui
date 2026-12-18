@@ -775,6 +775,48 @@ class Handler(BaseHTTPRequestHandler):
         r["history"] = HISTORY.counts()
         self.send_json(r, 200 if r.get("ok") else 500)
 
+    def do_DELETE(self):
+        # Foto -> Modello: DELETE /api/photo_jobs/<id> drops the job folder and
+        # the model/scene it produced, so the operator can clear the queue from
+        # the phone (there was no delete route at all before).
+        u = urlparse(self.path)
+        path = unquote(u.path)
+        if path.startswith("/api/photo_jobs/"):
+            parts = path.strip("/").split("/")
+            jid = parts[2] if len(parts) > 2 else ""
+            jdir = os.path.join(PHOTO_JOBS, jid)
+            job = _photo_job_read(jdir) if jid else None
+            if not job:
+                self.send_json({"ok": False, "error": "job not found"}, 404)
+                return
+            cur = read_current_scene()
+            removed = []
+            for key in ("scene", "blend"):
+                rel = job.get(key)
+                full = resolve_scene(rel) if rel else None
+                # Never delete the file the live session has open: that would
+                # leave the viewport pointing at a missing scene.
+                if full and os.path.isfile(full) and rel != cur:
+                    try:
+                        os.remove(full)
+                        removed.append(rel)
+                    except OSError:
+                        pass
+            if os.path.isdir(jdir):
+                shutil.rmtree(jdir, ignore_errors=True)
+            # Drop the deleted scenes from the recent list too: a dead entry
+            # would sit in File > Recenti and fail to open.
+            if removed:
+                keep = [r for r in read_recent() if r not in removed]
+                try:
+                    with open(RECENT_PATH, "w") as f:
+                        json.dump({"recent": keep}, f)
+                except OSError:
+                    pass
+            self.send_json({"ok": True, "id": jid, "removed": removed})
+            return
+        self.send_json({"ok": False, "error": "not found"}, 404)
+
 
 def main():
     global HISTORY
