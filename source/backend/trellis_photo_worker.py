@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""TRELLIS.2 photo->model worker for the Blender Web UI.
+
+Runs under the TRELLIS.2 venv python (systemd user unit
+blender-webui-trellis.service). Polls data/photo_jobs for jobs with
+engine == "trellis2" and status "pending" — one GPU job at a time,
+oldest first. For each job it picks the best view (largest photo by
+pixel count), runs the official Trellis2ImageTo3DPipeline, exports a
+PBR GLB, converts it to .blend + render.png with Blender headless
+(Cycles OptiX, trellis_render.py), then flips status.json to done with
+the scene names: the same contract the out-of-band Muse flow used
+(e.g. job 20261217-191209-bf9385). Jobs without engine == "trellis2"
+are NOT touched (they belong to the older out-of-band flow).
+"""
+import json
+import os
+import sys
+import time
+import traceback
+from datetime import datetime, timezone
+
+os.environ.setdefault("ATTN_BACKEND", "sdpa")
+os.environ.setdefault("SPARSE_ATTN_BACKEND", "sdpa")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+ROOT = os.environ.get(
+    "WEBUI_ROOT",
+    os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+DATA = os.path.join(ROOT, "data")
+PHOTO_JOBS = os.path.join(DATA, "photo_jobs")
+USER_SCENES = os.path.join(DATA, "scenes")
+BLENDER = os.environ.get(
+    "BLENDER_BIN",
+    os.path.expanduser(
+        "~/opt/blender-5.3.0-linux-arm64-preview-build-1/blender"))
+RENDER_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "trellis_render.py")
+MODEL_ID = "microsoft/TRELLIS.2-4B"
+# The trellis2 package is not pip-installed: it runs from its repo
+# checkout (official setup.sh only installs deps + extensions).
+TRELLIS2_HOME = os.environ.get(
+    "TRELLIS2_HOME",
+    os.path.expanduser("~/Repositories/third-parties/TRELLIS.2"))
+if TRELLIS2_HOME not in sys.path:
+    sys.path.insert(0, TRELLIS2_HOME)
+POLL_SEC = 5
+
+
+def log(msg):
+    print("[%s] %s" % (datetime.now().isoformat(timespec="seconds"), msg),
+          flush=True)
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read_status(jdir):
+    sp = os.path.join(jdir, "status.json")
+    try:
+        with open(sp) as f:
+            job = json.load(f)
+    except (ValueError, OSError):
+        return None
+    job["id"] = os.path.basename(jdir)
+    return job
+
+
+def write_status(jdir, job):
+    sp = os.path.join(jdir, "status.json")
+    tmp = sp + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(job, f, indent=1)
+    os.replace(tmp, sp)
+
+
+def pick_best_photo(jdir, job):
+    """Best view = the photo with the most pixels (sharpest/largest);
+    ties keep upload order. File size is the fallback score."""
+    from PIL import Image
+    best, best_score = None, -1
+    for name in job.get("photos") or [job.get("photo")]:
+        if not name:
+            continue
+        path = os.path.join(jdir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with Image.open(path) as im:
+                score = im.size[0] * im.size[1]
+        except Exception:
+            score = os.path.getsize(path)
+        if score > best_score:
+            best, best_score = name, score
+    return best
+
+
+_PIPELINE = None
+_PIPELINE_ERROR = None
+
+
+def get_pipeline():
+    global _PIPELINE, _PIPELINE_ERROR
+    if _PIPELINE is None:
+        if _PIPELINE_ERROR is not None:
+            # Do not re-run a multi-minute load that already failed
+            # (e.g. gated HF weights): fail fast until service restart.
+            raise RuntimeError("pipeline load previously failed: %s"
+                               % _PIPELINE_ERROR)
+        from trellis2.pipelines import Trellis2ImageTo3DPipeline
+        log("loading pipeline %s ..." % MODEL_ID)
+        t0 = time.time()
+        try:
+            _PIPELINE = Trellis2ImageTo3DPipeline.from_pretrained(MODEL_ID)
+            _PIPELINE.cuda()
+        except Exception as e:
+            _PIPELINE_ERROR = str(e)[:400]
+            raise
+        log("pipeline loaded in %.1fs" % (time.time() - t0))
+    return _PIPELINE
+
+
+def _remove_background(image):
+    """Local background removal (rembg, BRIA RMBG ONNX from the rembg
+    project mirror — no HF gate). Returns an RGBA image: the pipeline
+    then takes its alpha path and never touches the gated
+    briaai/RMBG-2.0 weights. On any failure, returns the original."""
+    try:
+        from rembg import remove
+        return remove(image.convert("RGB"))
+    except Exception as e:
+        log("rembg failed (%s); passing original photo" % e)
+        return image
+
+
+def run_trellis(photo_path, glb_path):
+    import o_voxel
+    from PIL import Image
+    pipeline = get_pipeline()
+    image = Image.open(photo_path)
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGB")
+    image = _remove_background(image)
+    mesh = pipeline.run(image)[0]
+    mesh.simplify(16777216)  # nvdiffrast limit, as in official example.py
+    glb = o_voxel.postprocess.to_glb(
+        vertices=mesh.vertices,
+        faces=mesh.faces,
+        attr_volume=mesh.attrs,
+        coords=mesh.coords,
+        attr_layout=mesh.layout,
+        voxel_size=mesh.voxel_size,
+        aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+        decimation_target=1000000,
+        texture_size=4096,
+        remesh=True,
+        remesh_band=1,
+        remesh_project=0,
+        verbose=False)
+    glb.export(glb_path, extension_webp=True)
+    return {"vertices": int(mesh.vertices.shape[0]),
+            "faces": int(mesh.faces.shape[0])}
+
+
+def run_blender(glb_path, blend_path, render_path):
+    import subprocess
+    cmd = [BLENDER, "-b", "--python", RENDER_PY, "--",
+           glb_path, blend_path, render_path]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0 or not os.path.isfile(blend_path) \
+            or not os.path.isfile(render_path):
+        raise RuntimeError("blender rc=%s: %s" % (
+            r.returncode, (r.stdout + r.stderr)[-800:]))
+
+
+def process_job(jdir):
+    job = read_status(jdir)
+    if not job:
+        return
+    jid = job["id"]
+    job["status"] = "processing"
+    job["started_at"] = _now()
+    write_status(jdir, job)
+    log("job %s: processing" % jid)
+    t0 = time.time()
+    try:
+        photo_name = pick_best_photo(jdir, job)
+        if not photo_name:
+            raise RuntimeError("no readable photo in job dir")
+        stem = "trellis_foto_" + jid
+        glb_path = os.path.join(USER_SCENES, stem + ".glb")
+        blend_path = os.path.join(USER_SCENES, stem + ".blend")
+        render_path = os.path.join(jdir, "render.png")
+        info = run_trellis(os.path.join(jdir, photo_name), glb_path)
+        run_blender(glb_path, blend_path, render_path)
+        job.update({
+            "status": "done",
+            "scene": "user/" + stem + ".glb",
+            "blend": "user/" + stem + ".blend",
+            "render": "data/photo_jobs/%s/render.png" % jid,
+            "source_photo": photo_name,
+            "model": MODEL_ID,
+            "mesh": info,
+            "elapsed_sec": round(time.time() - t0, 1),
+            "finished_at": _now()})
+        log("job %s: done in %.1fs (photo %s)" % (
+            jid, time.time() - t0, photo_name))
+    except Exception as e:
+        job.update({
+            "status": "failed",
+            "error": str(e)[:500],
+            "elapsed_sec": round(time.time() - t0, 1),
+            "finished_at": _now()})
+        log("job %s: FAILED: %s" % (jid, e))
+        traceback.print_exc()
+    write_status(jdir, job)
+
+
+def main():
+    os.makedirs(PHOTO_JOBS, exist_ok=True)
+    os.makedirs(USER_SCENES, exist_ok=True)
+    log("worker started, root=%s blender=%s" % (ROOT, BLENDER))
+    while True:
+        try:
+            pending = []
+            for name in sorted(os.listdir(PHOTO_JOBS)):
+                jdir = os.path.join(PHOTO_JOBS, name)
+                if not os.path.isdir(jdir):
+                    continue
+                job = read_status(jdir)
+                if job and job.get("status") == "pending" \
+                        and job.get("engine") == "trellis2":
+                    pending.append((job.get("created_at", ""), jdir))
+            pending.sort()
+            if pending:
+                process_job(pending[0][1])
+                continue
+        except Exception:
+            traceback.print_exc()
+        time.sleep(POLL_SEC)
+
+
+if __name__ == "__main__":
+    main()

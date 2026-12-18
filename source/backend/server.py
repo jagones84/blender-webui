@@ -302,9 +302,49 @@ def create_photo_job(name, filename, data):
     with open(os.path.join(jdir, photo_name), "wb") as f:
         f.write(data)
     job = {"id": jid, "name": (name or "").strip() or jid,
-           "status": "pending",
+           "status": "pending", "engine": "trellis2",
            "created_at": datetime.now(timezone.utc).isoformat(),
-           "photo": photo_name, "scene": None}
+           "photo": photo_name, "photos": [photo_name], "photo_count": 1,
+           "scene": None}
+    with open(os.path.join(jdir, "status.json"), "w") as f:
+        json.dump(job, f, indent=1)
+    return job, None
+
+
+def create_photo_job_multi(name, photos):
+    """Multi-photo job: photos = [(filename, bytes), ...] already decoded.
+
+    The first photo keeps the canonical photo<ext> name (per-job photo
+    endpoint + UI preview); the rest are photo_2<ext>, photo_3<ext>, ...
+    The TRELLIS.2 worker (blender-webui-trellis.service) builds the model
+    from the best view; the UI states this honestly."""
+    if not photos:
+        return None, "no photos"
+    if len(photos) > 8:
+        return None, "too many photos (%d > 8)" % len(photos)
+    for filename, data in photos:
+        ext = os.path.splitext(filename or "")[1].lower()
+        if ext not in PHOTO_EXTS:
+            return None, "unsupported photo type %s" % (ext or "?")
+        if len(data) > PHOTO_MAX_BYTES:
+            return None, "photo too large (%d bytes)" % len(data)
+        if not data:
+            return None, "empty photo"
+    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    jdir = os.path.join(PHOTO_JOBS, jid)
+    os.makedirs(jdir, exist_ok=True)
+    names = []
+    for i, (filename, data) in enumerate(photos):
+        ext = os.path.splitext(filename or "")[1].lower()
+        pname = "photo" + ext if i == 0 else "photo_%d%s" % (i + 1, ext)
+        with open(os.path.join(jdir, pname), "wb") as f:
+            f.write(data)
+        names.append(pname)
+    job = {"id": jid, "name": (name or "").strip() or jid,
+           "status": "pending", "engine": "trellis2",
+           "created_at": datetime.now(timezone.utc).isoformat(),
+           "photo": names[0], "photos": names,
+           "photo_count": len(names), "scene": None}
     with open(os.path.join(jdir, "status.json"), "w") as f:
         json.dump(job, f, indent=1)
     return job, None
@@ -588,17 +628,30 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self.send_json({"ok": False, "error": "bad json"}, 400)
                 return
-            raw = payload.get("data_base64", "")
-            if "," in raw and raw.lstrip().startswith("data:"):
-                raw = raw.split(",", 1)[1]
-            try:
-                data = base64.b64decode(raw, validate=True)
-            except Exception:
-                self.send_json({"ok": False, "error": "bad base64"}, 400)
-                return
-            job, err = create_photo_job(payload.get("name", ""),
-                                        payload.get("filename", "photo.jpg"),
-                                        data)
+            def _decode(raw):
+                if "," in raw and raw.lstrip().startswith("data:"):
+                    raw = raw.split(",", 1)[1]
+                return base64.b64decode(raw, validate=True)
+            photos_payload = payload.get("photos")
+            if isinstance(photos_payload, list) and photos_payload:
+                try:
+                    photos = [(p.get("filename", "photo.jpg"),
+                               _decode(p.get("data_base64", "")))
+                              for p in photos_payload]
+                except Exception:
+                    self.send_json({"ok": False, "error": "bad base64"}, 400)
+                    return
+                job, err = create_photo_job_multi(payload.get("name", ""),
+                                                  photos)
+            else:
+                try:
+                    data = _decode(payload.get("data_base64", ""))
+                except Exception:
+                    self.send_json({"ok": False, "error": "bad base64"}, 400)
+                    return
+                job, err = create_photo_job(payload.get("name", ""),
+                                            payload.get("filename", "photo.jpg"),
+                                            data)
             if err:
                 self.send_json({"ok": False, "error": err}, 400)
                 return

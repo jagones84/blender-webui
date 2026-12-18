@@ -554,12 +554,17 @@ if("serviceWorker" in navigator){
 
       <div id="photopanel">
       <h4>Foto → Modello</h4>
-      <div class="row" style="color:var(--dim)"><span>Scatta o scegli una foto: entra in coda,
-        Muse la analizza e costruisce il modellino in Blender. Quando è pronto trovi la scena
-        nell'elenco scene (controllo coda ogni ~10 min, tempi non garantiti).</span></div>
-      <input type="file" id="photofile" accept="image/*" capture="environment" style="display:none">
+      <div class="row" style="color:var(--dim)"><span>Scatta o scegli una o più foto (max 8):
+        il modellino AI viene generato sul DGX da <b>TRELLIS.2</b> a partire dalla
+        <b>vista migliore</b> tra quelle caricate. Quando è pronto trovi la scena
+        nell'elenco scene.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Consigli di scatto: 3–4 foto
+        (fronte, lato, retro, dall'alto), oggetto intero e centrato, sfondo pulito,
+        luce uniforme senza ombre dure.</span></div>
+      <input type="file" id="photofile" accept="image/*" capture="environment" multiple style="display:none">
       <div class="btnrow"><button id="photopick" class="primary">Scatta / scegli foto</button></div>
       <img id="photopreview" alt="Anteprima foto">
+      <div class="row" id="photocount" style="color:var(--dim)"></div>
       <div class="row"><input type="text" id="photoname" placeholder="nome del modellino (opzionale)"></div>
       <div class="btnrow"><button id="photosubmit" class="primary">Crea modellino</button></div>
       <div id="photojobs" style="margin-top:6px"></div>
@@ -2191,31 +2196,43 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
    La foto entra in una coda sul server (data/photo_jobs). La lavorazione
    vera (analisi foto -> modello bpy) la fa Muse fuori banda: qui si
    invia, si mostra lo stato e si aggiorna la lista con polling leggero. */
-let photoData=null, photoFileName="photo.jpg";
+/* Una o più foto: il worker TRELLIS.2 genera il modellino dalla vista
+   migliore tra quelle caricate (dichiarato nel pannello e qui). */
+let photoItems=[]; // [{name, data}]
 $("photopick").onclick=()=>$("photofile").click();
 $("photofile").onchange=()=>{
-  const f=$("photofile").files[0]; if(!f) return;
-  photoFileName=f.name||"photo.jpg";
-  const rd=new FileReader();
-  rd.onload=()=>{ photoData=rd.result; const im=$("photopreview");
-    im.src=photoData; im.style.display="block"; };
-  rd.readAsDataURL(f);
+  const files=[...($("photofile").files||[])]; if(!files.length) return;
+  photoItems=[];
+  let firstData=null, pending=files.length;
+  files.forEach(f=>{
+    const rd=new FileReader();
+    rd.onload=()=>{ photoItems.push({name:f.name||"photo.jpg", data:rd.result});
+      if(!firstData) firstData=rd.result;
+      if(--pending===0){
+        const im=$("photopreview"); im.src=firstData; im.style.display="block";
+        $("photocount").textContent=photoItems.length>1
+          ? photoItems.length+" foto selezionate: verrà usata la vista migliore"
+          : "";
+      } };
+    rd.readAsDataURL(f);
+  });
 };
 $("photosubmit").onclick=async()=>{
-  if(!photoData){ setStatus("Prima scatta o scegli una foto","err"); return; }
+  if(!photoItems.length){ setStatus("Prima scatta o scegli una foto","err"); return; }
   setBusy(true); setStatus("Invio foto in coda \u2026");
   try{
     const r=await fetch("/api/photo_jobs",{method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({name:$("photoname").value.trim(),
-        filename:photoFileName, data_base64:photoData})});
+        photos:photoItems.map(p=>({filename:p.name, data_base64:p.data}))})});
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||("HTTP "+r.status));
-    setStatus("Foto in coda (job "+j.job.id+"): Muse la trasformer\u00e0 in modellino","ok");
-    /* Reset del form: senza, anteprima e dati della foto appena inviata
-       restavano nel pannello e lo stesso file non era riselezionabile
-       (l'input file non ri-scatta onchange per lo stesso file). */
-    photoData=null; $("photofile").value="";
+    setStatus("Foto in coda (job "+j.job.id+"): TRELLIS.2 genererà il modellino dalla vista migliore","ok");
+    /* Reset del form: senza, anteprima e dati delle foto appena inviate
+       restavano nel pannello e gli stessi file non erano riselezionabili
+       (l'input file non ri-scatta onchange per gli stessi file). */
+    photoItems=[]; $("photofile").value="";
+    $("photocount").textContent="";
     $("photopreview").style.display="none"; $("photopreview").removeAttribute("src");
     refreshPhotoJobs();
   }catch(e){ setStatus("Errore invio foto: "+e.message,"err"); }
@@ -2230,6 +2247,7 @@ async function refreshPhotoJobs(){
     jobs.slice(0,8).forEach(job=>{
       const d=document.createElement("div"); d.className="jobrow";
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
+        (job.photo_count>1?(" \u00b7 "+job.photo_count+" foto"):"")+
         (job.scene?(" \u00b7 scena: "+job.scene):"");
       /* Foto e render DEL JOB (endpoint per-job): senza, l'unica
          immagine render in app era /files/render.png condiviso, che
