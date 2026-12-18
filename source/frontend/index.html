@@ -555,12 +555,12 @@ if("serviceWorker" in navigator){
       <div id="photopanel">
       <h4>Foto → Modello</h4>
       <div class="row" style="color:var(--dim)"><span>Scatta o scegli una o più foto (max 8):
-        il modellino AI viene generato sul DGX da <b>TRELLIS.2</b> a partire dalla
-        <b>vista migliore</b> tra quelle caricate. Quando è pronto trovi la scena
+        il modellino AI viene generato sul DGX da <b>TRELLIS.2</b> unendo insieme
+        <b>tutte le viste</b> caricate in un unico modello 3D. Quando è pronto trovi la scena
         nell'elenco scene.</span></div>
-      <div class="row" style="color:var(--dim)"><span>Consigli di scatto: 3–4 foto
-        (fronte, lato, retro, dall'alto), oggetto intero e centrato, sfondo pulito,
-        luce uniforme senza ombre dure.</span></div>
+      <div class="row" style="color:var(--dim)"><span>Consigli di scatto: 3–4 foto da
+        angolazioni diverse (fronte, lato, retro, dall'alto), oggetto intero e centrato,
+        sfondo pulito, luce uniforme senza ombre dure.</span></div>
       <input type="file" id="photofile" accept="image/*" capture="environment" multiple style="display:none">
       <div class="btnrow"><button id="photopick" class="primary">Scatta / scegli foto</button></div>
       <img id="photopreview" alt="Anteprima foto">
@@ -2196,8 +2196,8 @@ window.__bwui={controls,camera3,scene3,THREE,get model(){return model;},
    La foto entra in una coda sul server (data/photo_jobs). La lavorazione
    vera (analisi foto -> modello bpy) la fa Muse fuori banda: qui si
    invia, si mostra lo stato e si aggiorna la lista con polling leggero. */
-/* Una o più foto: il worker TRELLIS.2 genera il modellino dalla vista
-   migliore tra quelle caricate (dichiarato nel pannello e qui). */
+/* Una o più foto: il worker TRELLIS.2 unisce tutte le viste caricate in un
+   unico modellino 3D (dichiarato nel pannello e qui). */
 let photoItems=[]; // [{name, data}]
 $("photopick").onclick=()=>$("photofile").click();
 $("photofile").onchange=()=>{
@@ -2211,7 +2211,7 @@ $("photofile").onchange=()=>{
       if(--pending===0){
         const im=$("photopreview"); im.src=firstData; im.style.display="block";
         $("photocount").textContent=photoItems.length>1
-          ? photoItems.length+" foto selezionate: verrà usata la vista migliore"
+          ? photoItems.length+" foto selezionate: verranno unite in un unico modello 3D"
           : "";
       } };
     rd.readAsDataURL(f);
@@ -2227,7 +2227,7 @@ $("photosubmit").onclick=async()=>{
         photos:photoItems.map(p=>({filename:p.name, data_base64:p.data}))})});
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||("HTTP "+r.status));
-    setStatus("Foto in coda (job "+j.job.id+"): TRELLIS.2 genererà il modellino dalla vista migliore","ok");
+    setStatus("Foto in coda (job "+j.job.id+"): TRELLIS.2 unirà le viste in un unico modellino","ok");
     /* Reset del form: senza, anteprima e dati delle foto appena inviate
        restavano nel pannello e gli stessi file non erano riselezionabili
        (l'input file non ri-scatta onchange per gli stessi file). */

@@ -316,8 +316,8 @@ def create_photo_job_multi(name, photos):
 
     The first photo keeps the canonical photo<ext> name (per-job photo
     endpoint + UI preview); the rest are photo_2<ext>, photo_3<ext>, ...
-    The TRELLIS.2 worker (blender-webui-trellis.service) builds the model
-    from the best view; the UI states this honestly."""
+    The TRELLIS.2 worker (blender-webui-trellis.service) merges every view
+    into ONE model (multi-image conditioning fused during sampling)."""
     if not photos:
         return None, "no photos"
     if len(photos) > 8:
