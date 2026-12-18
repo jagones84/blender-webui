@@ -2275,9 +2275,10 @@ $("photosubmit").onclick=async()=>{
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||("HTTP "+r.status));
     setStatus("Foto in coda (job "+j.job.id+"): TRELLIS.2 unirà le viste in un unico modellino","ok");
-    /* Reset del form: senza, i dati delle foto appena inviate restavano nel
-       pannello. renderPhotoThumbs() svuota griglia, contatore e input file. */
-    photoItems=[]; renderPhotoThumbs();
+    /* Le foto RESTANO nel pannello: sono l'input del modello generato
+       (richiesta operatore 2026-12-19). renderPhotoThumbs() ridisegna la
+       griglia dalle foto conservate e svuota solo gli input file. */
+    renderPhotoThumbs();
     refreshPhotoJobs();
   }catch(e){ setStatus("Errore invio foto: "+e.message,"err"); }
   finally{ setBusy(false); }
