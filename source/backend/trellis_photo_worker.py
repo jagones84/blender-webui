@@ -4,10 +4,11 @@
 Runs under the TRELLIS.2 venv python (systemd user unit
 blender-webui-trellis.service). Polls data/photo_jobs for jobs with
 engine == "trellis2" and status "pending" — one GPU job at a time,
-oldest first. Multi-photo jobs merge every uploaded view into ONE model
-by concatenating every view's conditioning tokens into a single sequence
-(the protocol the model was trained with, see run_trellis_multi);
-single-photo jobs use the plain single-image path. It runs the official
+oldest first. Every job reconstructs from ONE view: the released model is
+single-image, and its multi-image conditioning needs a consistent orbit of
+the same object, which a phone gallery is not — see _cutout_views for the
+measurement behind that choice. A multi-photo job therefore uses the
+uploaded view the model handles best and records which one. It runs the official
 Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it to .blend +
 render.png with Blender headless (Cycles OptiX, trellis_render.py), then
 flips status.json to done with the scene names: the same contract the
@@ -48,10 +49,6 @@ TRELLIS2_HOME = os.environ.get(
 if TRELLIS2_HOME not in sys.path:
     sys.path.insert(0, TRELLIS2_HOME)
 POLL_SEC = 5
-# Multi-photo conditioning fuses the views the way the model was trained:
-# every view's encoder tokens are concatenated into one conditioning
-# sequence, which the flow models cross-attend over (see _fused_cond).
-FUSION_MODE = "concat"
 
 
 def log(msg):
@@ -257,81 +254,43 @@ def _export_mesh_glb(mesh, glb_path):
             "faces": int(mesh.faces.shape[0])}
 
 
-def run_trellis(photo_path, glb_path):
-    from PIL import Image
+def run_trellis(image, glb_path):
+    """Reconstruct one model from one already-cut-out image (RGBA); the
+    pipeline frames it itself (preprocess_image) inside run()."""
     pipeline = get_pipeline()
-    image = Image.open(photo_path)
-    if image.mode not in ("RGB", "RGBA"):
-        image = image.convert("RGB")
-    image = local_cutout(image)
     mesh = pipeline.run(image)[0]
     return _export_mesh_glb(mesh, glb_path)
 
 
-def _preprocess_views(photo_paths):
-    """Cut the background out and frame each view exactly like run() does
-    (preprocess_image), so every photo reaches the conditioning encoder as
-    a centered alpha cutout."""
+def _load_cutout(photo_path):
+    """The uploaded photo as an RGBA cutout (foreground only)."""
     from PIL import Image
-    pipeline = get_pipeline()
+    image = Image.open(photo_path)
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGB")
+    return local_cutout(image)
+
+
+def _cutout_views(photo_paths):
+    """Cut every uploaded view out and score the foreground it keeps:
+    [(path, RGBA cutout, foreground fraction), ...].
+
+    TRELLIS.2's released inference is single-image, and its multi-image
+    conditioning is a training capability that feeds 1..4 frames of ONE
+    rendered orbit (datasets/components.py MultiImageConditionedMixin samples
+    its views from a single transforms.json). A phone gallery is not that
+    orbit, and fusing it is worse than not fusing: measured on a 5-view phone
+    set of the same object, concatenating the views made the sampler emit one
+    ghost copy of the subject per view (several rotors and nacelles on a
+    single-rotor aircraft), while any one of those views alone gave a
+    coherent model. The job therefore reconstructs from the single view whose
+    cutout keeps the most foreground — the subject largest and least occluded
+    — and records which view that was."""
     views = []
     for p in photo_paths:
-        image = Image.open(p)
-        if image.mode not in ("RGB", "RGBA"):
-            image = image.convert("RGB")
-        views.append(pipeline.preprocess_image(local_cutout(image)))
+        cut = _load_cutout(p)
+        views.append((p, cut, _alpha_fraction(cut)))
     return views
-
-
-def _fused_cond(pipeline, views, resolution):
-    """Multi-view conditioning, the way the model was trained.
-
-    Encode every view with the image encoder and CONCATENATE their patch
-    tokens into ONE conditioning sequence (1, V*N, D). The flow models
-    cross-attend over that whole sequence, so all views constrain a single
-    shared latent. This mirrors trellis2's MultiImageConditionedMixin
-    (trainers/flow_matching/mixins/image_conditioned.py: encode_images ->
-    torch.split -> reshape(-1, D)), which is what TRELLIS.2-4B was trained
-    with (up to 4 views), and it needs a single model call per denoise step.
-    The unconditional branch is a single zero view, matching the released
-    single-image pipeline (get_cond -> neg_cond = zeros_like(cond))."""
-    import torch
-    cond = pipeline.get_cond(views, resolution, include_neg_cond=False)["cond"]
-    v, n, d = cond.shape
-    fused = cond.reshape(1, v * n, d).contiguous()
-    return {"cond": fused, "neg_cond": torch.zeros_like(cond[:1])}
-
-
-def run_trellis_multi(photo_paths, glb_path):
-    """Build ONE model from several photos of the same object.
-
-    Mirrors Trellis2ImageTo3DPipeline.run (1024_cascade) but replaces the
-    single-image conditioning with the concatenated conditioning of every
-    view (one sequence the flow models cross-attend over), so the views fuse
-    inside the model rather than by averaging separate predictions."""
-    import torch
-    pipeline = get_pipeline()
-    pipeline_type = pipeline.default_pipeline_type
-    if pipeline_type != "1024_cascade":
-        raise RuntimeError("multi-view needs 1024_cascade, got %s"
-                           % pipeline_type)
-    views = _preprocess_views(photo_paths)
-    with torch.no_grad():
-        torch.manual_seed(42)
-        cond_512 = _fused_cond(pipeline, views, 512)
-        cond_1024 = _fused_cond(pipeline, views, 1024)
-        coords = pipeline.sample_sparse_structure(cond_512, 32, 1, {})
-        shape_slat, res = pipeline.sample_shape_slat_cascade(
-            cond_512, cond_1024,
-            pipeline.models["shape_slat_flow_model_512"],
-            pipeline.models["shape_slat_flow_model_1024"],
-            512, 1024, coords, {}, 49152)
-        tex_slat = pipeline.sample_tex_slat(
-            cond_1024, pipeline.models["tex_slat_flow_model_1024"],
-            shape_slat, {})
-        torch.cuda.empty_cache()
-        mesh = pipeline.decode_latent(shape_slat, tex_slat, res)[0]
-    return _export_mesh_glb(mesh, glb_path)
 
 
 def run_blender(glb_path, blend_path, render_path):
@@ -368,11 +327,20 @@ def process_job(jdir):
         glb_path = os.path.join(USER_SCENES, stem + ".glb")
         blend_path = os.path.join(USER_SCENES, stem + ".blend")
         render_path = os.path.join(jdir, "render.png")
+        selected = photos[0]
+        view_scores = None
         if len(photos) >= 2:
-            info = run_trellis_multi(
-                [os.path.join(jdir, n) for n in photos], glb_path)
+            views = _cutout_views([os.path.join(jdir, n) for n in photos])
+            views.sort(key=lambda v: v[2], reverse=True)
+            selected = os.path.basename(views[0][0])
+            view_scores = [[os.path.basename(p), round(f, 4)]
+                           for p, _cut, f in views]
+            log("job %s: %d views, using %s (foreground %.4f), scores %s"
+                % (jid, len(photos), selected, views[0][2], view_scores))
+            info = run_trellis(views[0][1], glb_path)
         else:
-            info = run_trellis(os.path.join(jdir, photos[0]), glb_path)
+            info = run_trellis(_load_cutout(os.path.join(jdir, selected)),
+                               glb_path)
         run_blender(glb_path, blend_path, render_path)
         job.pop("error", None)
         job.update({
@@ -380,9 +348,9 @@ def process_job(jdir):
             "scene": "user/" + stem + ".glb",
             "blend": "user/" + stem + ".blend",
             "render": "data/photo_jobs/%s/render.png" % jid,
-            "source_photo": photos[0],
+            "source_photo": selected,
             "source_photos": photos,
-            "fusion_mode": FUSION_MODE if len(photos) >= 2 else None,
+            "view_scores": view_scores,
             "model": MODEL_ID,
             "mesh": info,
             "elapsed_sec": round(time.time() - t0, 1),
