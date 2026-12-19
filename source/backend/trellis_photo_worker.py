@@ -5,7 +5,8 @@ Runs under the TRELLIS.2 venv python (systemd user unit
 blender-webui-trellis.service). Polls data/photo_jobs for jobs with
 engine == "trellis2" and status "pending" — one GPU job at a time,
 oldest first. Multi-photo jobs merge every uploaded view into ONE model
-(multi-image conditioning fused during sampling, see run_trellis_multi);
+by concatenating every view's conditioning tokens into a single sequence
+(the protocol the model was trained with, see run_trellis_multi);
 single-photo jobs use the plain single-image path. It runs the official
 Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it to .blend +
 render.png with Blender headless (Cycles OptiX, trellis_render.py), then
@@ -47,10 +48,10 @@ TRELLIS2_HOME = os.environ.get(
 if TRELLIS2_HOME not in sys.path:
     sys.path.insert(0, TRELLIS2_HOME)
 POLL_SEC = 5
-# How several photos of the same object are fused into one model:
-# "multidiffusion" averages the per-view predictions at every denoise step
-# (best geometric consistency), "stochastic" cycles one view per step.
-FUSION_MODE = os.environ.get("TRELLIS_FUSION_MODE", "multidiffusion")
+# Multi-photo conditioning fuses the views the way the model was trained:
+# every view's encoder tokens are concatenated into one conditioning
+# sequence, which the flow models cross-attend over (see _fused_cond).
+FUSION_MODE = "concat"
 
 
 def log(msg):
@@ -85,13 +86,31 @@ _PIPELINE = None
 _PIPELINE_ERROR = None
 
 
+_CUTOUT_SESSION = None
+
+
+def _cutout_session():
+    """rembg session for the foreground matting model: BRIA RMBG 2.0
+    (rembg session "bria-rmbg" = the very checkpoint pipeline.json names as
+    rembg_model), NOT the rembg default u2net. Measured on the V-22 photos:
+    u2net drops light subjects shot on light backgrounds, keeping only ~9%
+    of the frame vs ~23% for bria-rmbg; on views 1/2/4 it erased the
+    fuselage and a rotor and fed the encoder near-empty cutouts. The ONNX
+    is cached at ~/.rembg/models/bria-rmbg (no HF gate at run time)."""
+    global _CUTOUT_SESSION
+    if _CUTOUT_SESSION is None:
+        from rembg import new_session
+        _CUTOUT_SESSION = new_session("bria-rmbg")
+    return _CUTOUT_SESSION
+
+
 def local_cutout(image):
-    """Local foreground cutout: rembg (u2net ONNX, no HF gate) -> RGBA with
-    a real alpha channel, which is what the pipeline consumes. Raises if the
+    """Local foreground cutout: rembg BRIA RMBG 2.0 -> RGBA with a real
+    alpha channel, which is what the pipeline consumes. Raises if the
     cutout cannot be built: a job that silently reconstructs the raw photo
     (background included) would produce a wrong model."""
     from rembg import remove
-    out = remove(image.convert("RGB"))
+    out = remove(image.convert("RGB"), session=_cutout_session())
     if out.mode != "RGBA":
         out = out.convert("RGBA")
     return out
@@ -236,112 +255,52 @@ def _preprocess_views(photo_paths):
     return views
 
 
-def _stacked_cond(pipeline, views, resolution):
-    """Conditioning for N views: the encoder runs on the whole list at once,
-    so 'cond' is stacked along the batch dim (one row per view). The
-    unconditional branch is a single zero row, matching the sampling batch
-    of 1."""
+def _fused_cond(pipeline, views, resolution):
+    """Multi-view conditioning, the way the model was trained.
+
+    Encode every view with the image encoder and CONCATENATE their patch
+    tokens into ONE conditioning sequence (1, V*N, D). The flow models
+    cross-attend over that whole sequence, so all views constrain a single
+    shared latent. This mirrors trellis2's MultiImageConditionedMixin
+    (trainers/flow_matching/mixins/image_conditioned.py: encode_images ->
+    torch.split -> reshape(-1, D)), which is what TRELLIS.2-4B was trained
+    with (up to 4 views), and it needs a single model call per denoise step.
+    The unconditional branch is a single zero view, matching the released
+    single-image pipeline (get_cond -> neg_cond = zeros_like(cond))."""
     import torch
     cond = pipeline.get_cond(views, resolution, include_neg_cond=False)["cond"]
-    return {"cond": cond, "neg_cond": torch.zeros_like(cond[:1])}
+    v, n, d = cond.shape
+    fused = cond.reshape(1, v * n, d).contiguous()
+    return {"cond": fused, "neg_cond": torch.zeros_like(cond[:1])}
 
 
-def inject_sampler_multi_image(pipeline, sampler_name, num_images, mode):
-    """Context manager fusing several view-conditionings inside one sampler.
-
-    The stock samplers expect a single conditioning tensor; here every model
-    evaluation is done once per view and the views are fused:
-      - "multidiffusion" (default): average the per-view velocity predictions
-        at every denoise step (MultiDiffusion-style), then apply CFG once.
-      - "stochastic": cycle the views across the denoise steps, so each step
-        is steered by a different photo.
-    Reference: microsoft/TRELLIS.2 PR #104 (multi-image reference)."""
-    from contextlib import contextmanager
-    from trellis2.pipelines.samplers import FlowEulerSampler
-
-    @contextmanager
-    def _inject():
-        sampler = getattr(pipeline, sampler_name)
-        old = sampler._inference_model
-
-        if mode == "stochastic":
-            counter = {"i": 0}
-
-            def _new_inference_model(self, model, x_t, t, cond, **kwargs):
-                idx = counter["i"] % num_images
-                counter["i"] += 1
-                return old(model, x_t, t, cond=cond[idx:idx + 1], **kwargs)
-        else:
-            def _new_inference_model(self, model, x_t, t, cond, neg_cond,
-                                     guidance_strength, guidance_interval,
-                                     guidance_rescale=0.0, **kwargs):
-                preds = [FlowEulerSampler._inference_model(
-                    self, model, x_t, t, cond[i:i + 1], **kwargs)
-                    for i in range(len(cond))]
-                pred = sum(preds) / len(preds)
-                if guidance_interval[0] <= t <= guidance_interval[1]:
-                    neg_pred = FlowEulerSampler._inference_model(
-                        self, model, x_t, t, neg_cond, **kwargs)
-                    pred_cfg = (guidance_strength * pred
-                                + (1 - guidance_strength) * neg_pred)
-                    if guidance_rescale > 0:
-                        x_0_pos = self._pred_to_xstart(x_t, t, pred)
-                        x_0_cfg = self._pred_to_xstart(x_t, t, pred_cfg)
-                        std_pos = x_0_pos.std(
-                            dim=list(range(1, x_0_pos.ndim)), keepdim=True)
-                        std_cfg = x_0_cfg.std(
-                            dim=list(range(1, x_0_cfg.ndim)), keepdim=True)
-                        x_0 = x_0_cfg * (std_pos / std_cfg)
-                        x_0 = (guidance_rescale * x_0
-                               + (1 - guidance_rescale) * x_0_cfg)
-                        pred_cfg = self._xstart_to_pred(x_t, t, x_0)
-                    return pred_cfg
-                return pred
-
-        sampler._inference_model = _new_inference_model.__get__(
-            sampler, type(sampler))
-        try:
-            yield
-        finally:
-            sampler._inference_model = old
-
-    return _inject()
-
-
-def run_trellis_multi(photo_paths, glb_path, mode=None):
+def run_trellis_multi(photo_paths, glb_path):
     """Build ONE model from several photos of the same object.
 
     Mirrors Trellis2ImageTo3DPipeline.run (1024_cascade) but replaces the
-    single-image conditioning with the stacked conditioning of every view and
-    wraps each sampler so the views are fused during sampling."""
+    single-image conditioning with the concatenated conditioning of every
+    view (one sequence the flow models cross-attend over), so the views fuse
+    inside the model rather than by averaging separate predictions."""
     import torch
-    mode = mode or FUSION_MODE
     pipeline = get_pipeline()
     pipeline_type = pipeline.default_pipeline_type
     if pipeline_type != "1024_cascade":
         raise RuntimeError("multi-view needs 1024_cascade, got %s"
                            % pipeline_type)
     views = _preprocess_views(photo_paths)
-    n = len(views)
     with torch.no_grad():
         torch.manual_seed(42)
-        cond_512 = _stacked_cond(pipeline, views, 512)
-        cond_1024 = _stacked_cond(pipeline, views, 1024)
-        with inject_sampler_multi_image(
-                pipeline, "sparse_structure_sampler", n, mode):
-            coords = pipeline.sample_sparse_structure(cond_512, 32, 1, {})
-        with inject_sampler_multi_image(
-                pipeline, "shape_slat_sampler", n, mode):
-            shape_slat, res = pipeline.sample_shape_slat_cascade(
-                cond_512, cond_1024,
-                pipeline.models["shape_slat_flow_model_512"],
-                pipeline.models["shape_slat_flow_model_1024"],
-                512, 1024, coords, {}, 49152)
-        with inject_sampler_multi_image(
-                pipeline, "tex_slat_sampler", n, mode):
-            tex_slat = pipeline.sample_tex_slat(
-                cond_1024, pipeline.models["tex_slat_flow_model_1024"],
-                shape_slat, {})
+        cond_512 = _fused_cond(pipeline, views, 512)
+        cond_1024 = _fused_cond(pipeline, views, 1024)
+        coords = pipeline.sample_sparse_structure(cond_512, 32, 1, {})
+        shape_slat, res = pipeline.sample_shape_slat_cascade(
+            cond_512, cond_1024,
+            pipeline.models["shape_slat_flow_model_512"],
+            pipeline.models["shape_slat_flow_model_1024"],
+            512, 1024, coords, {}, 49152)
+        tex_slat = pipeline.sample_tex_slat(
+            cond_1024, pipeline.models["tex_slat_flow_model_1024"],
+            shape_slat, {})
         torch.cuda.empty_cache()
         mesh = pipeline.decode_latent(shape_slat, tex_slat, res)[0]
     return _export_mesh_glb(mesh, glb_path)
