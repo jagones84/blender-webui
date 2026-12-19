@@ -86,34 +86,62 @@ _PIPELINE = None
 _PIPELINE_ERROR = None
 
 
-_CUTOUT_SESSION = None
+# Foreground matting checkpoints in preference order: BRIA RMBG 2.0 first
+# (the very checkpoint pipeline.json names as rembg_model), then the other
+# rembg alternatives. A host where a checkpoint is not cached, or where it
+# returns an empty mask, moves on to the next one instead of failing the job
+# or feeding the encoder a background-only cutout.
+_CUTOUT_MODELS = ("bria-rmbg", "isnet-general-use", "u2net")
+# A real subject covers at least this fraction of the frame. Below it the
+# cutout lost the foreground (measured: u2net keeps ~3% of a light subject
+# on a light background, bria-rmbg ~22% on the same frame).
+_CUTOUT_MIN_FRAC = 0.01
+_CUTOUT_SESSIONS = {}
 
 
-def _cutout_session():
-    """rembg session for the foreground matting model: BRIA RMBG 2.0
-    (rembg session "bria-rmbg" = the very checkpoint pipeline.json names as
-    rembg_model), NOT the rembg default u2net. Measured on the V-22 photos:
-    u2net drops light subjects shot on light backgrounds, keeping only ~9%
-    of the frame vs ~23% for bria-rmbg; on views 1/2/4 it erased the
-    fuselage and a rotor and fed the encoder near-empty cutouts. The ONNX
-    is cached at ~/.rembg/models/bria-rmbg (no HF gate at run time)."""
-    global _CUTOUT_SESSION
-    if _CUTOUT_SESSION is None:
+def _cutout_session(model):
+    global _CUTOUT_SESSIONS
+    if model not in _CUTOUT_SESSIONS:
         from rembg import new_session
-        _CUTOUT_SESSION = new_session("bria-rmbg")
-    return _CUTOUT_SESSION
+        _CUTOUT_SESSIONS[model] = new_session(model)
+    return _CUTOUT_SESSIONS[model]
+
+
+def _alpha_fraction(out):
+    """Fraction of the frame the cutout marks as foreground."""
+    import numpy as np
+    alpha = np.asarray(out)[:, :, 3]
+    return float((alpha > 0.8 * 255).mean())
 
 
 def local_cutout(image):
-    """Local foreground cutout: rembg BRIA RMBG 2.0 -> RGBA with a real
-    alpha channel, which is what the pipeline consumes. Raises if the
-    cutout cannot be built: a job that silently reconstructs the raw photo
-    (background included) would produce a wrong model."""
+    """Local foreground cutout -> RGBA with a real alpha channel, which is
+    what the pipeline consumes. Walks _CUTOUT_MODELS and returns the first
+    model's mask that actually found a subject; if none reaches
+    _CUTOUT_MIN_FRAC the best of them is returned, and if no model is usable
+    at all it raises (a job that silently reconstructs the raw photo, with
+    the background included, would produce a wrong model)."""
     from rembg import remove
-    out = remove(image.convert("RGB"), session=_cutout_session())
-    if out.mode != "RGBA":
-        out = out.convert("RGBA")
-    return out
+    rgb = image.convert("RGB")
+    best = None
+    errors = []
+    for model in _CUTOUT_MODELS:
+        try:
+            out = remove(rgb, session=_cutout_session(model))
+        except Exception as e:  # checkpoint missing / download not allowed
+            errors.append("%s: %s" % (model, e))
+            continue
+        if out.mode != "RGBA":
+            out = out.convert("RGBA")
+        frac = _alpha_fraction(out)
+        if best is None or frac > best[0]:
+            best = (frac, out)
+        if frac >= _CUTOUT_MIN_FRAC:
+            return out
+    if best is None:
+        raise RuntimeError("no cutout model available (%s)"
+                           % "; ".join(errors))
+    return best[1]
 
 
 def _use_local_rembg():
