@@ -6,9 +6,17 @@ blender-webui-trellis.service). Polls data/photo_jobs for jobs with
 engine == "trellis2" and status "pending" — one GPU job at a time,
 oldest first. Every job reconstructs from ONE view: the released model is
 single-image, and its multi-image conditioning needs a consistent orbit of
-the same object, which a phone gallery is not — see _cutout_views for the
-measurement behind that choice. A multi-photo job therefore uses the
-uploaded view the model handles best and records which one. It runs the official
+the same object, which a phone gallery is not — see _symmetry_score for the
+measurement behind that choice. A multi-photo job therefore reconstructs
+EACH uploaded view (bounded by WEBUI_TRELLIS_MAX_VIEWS) and keeps the one
+whose model comes out most bilaterally symmetric — a pose-free proxy for the
+view the model handled best, which is NOT the view with the largest
+foreground (that heuristic picked a foreshortened top-down shot and produced
+a warped model) — and records every view's score. The chosen view is then
+reconstructed at the full detail lever (WEBUI_TRELLIS_PIPELINE_TYPE, default
+1536_cascade) with the to_glb remesh off; the released 1024 cascade plus
+remesh=True merged thin features (rotor blades, landing gear) that the
+cutout preserved. It runs the official
 Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it to .blend +
 render.png with Blender headless (Cycles OptiX, trellis_render.py), then
 flips status.json to done with the scene names: the same contract the
@@ -49,6 +57,26 @@ TRELLIS2_HOME = os.environ.get(
 if TRELLIS2_HOME not in sys.path:
     sys.path.insert(0, TRELLIS2_HOME)
 POLL_SEC = 5
+# A multi-photo job reconstructs each view to pick the best (see
+# _symmetry_score). Cost scales linearly with the view count, so cap it.
+MAX_VIEWS = int(os.environ.get("WEBUI_TRELLIS_MAX_VIEWS", "6"))
+# Detail levers. Measured: the released defaults (1024_cascade + to_glb
+# remesh=True, decimation_target=1e6) merge thin features (rotor blades,
+# landing gear) even though the cutout keeps them; the 1536 cascade decodes
+# ~2x the geometry and remesh disconnects thin parts. A/B on one view: 1024
+# cascade -> 7.25M verts / 14.8M faces; 1536 cascade -> 15.4M verts / 30.7M
+# faces with visibly correct blades, cockpit and gear.
+# The FINAL reconstruction (run_trellis) uses these; view scoring uses
+# SCORE_PIPELINE_TYPE so a multi-photo job does not pay the 1536 cost once per
+# view (measured 231 s/1024 view vs 989 s/1536 view). See
+# .trae/rules/photo-to-3d.md.
+PIPELINE_TYPE = os.environ.get("WEBUI_TRELLIS_PIPELINE_TYPE", "1536_cascade")
+SCORE_PIPELINE_TYPE = os.environ.get(
+    "WEBUI_TRELLIS_SCORE_PIPELINE_TYPE", "1024_cascade")
+STEPS = int(os.environ.get("WEBUI_TRELLIS_STEPS", "12"))
+REMESH = os.environ.get("WEBUI_TRELLIS_REMESH", "0") == "1"
+DECIMATION_TARGET = int(
+    os.environ.get("WEBUI_TRELLIS_DECIMATION_TARGET", "1500000"))
 
 
 def log(msg):
@@ -93,6 +121,14 @@ _CUTOUT_MODELS = ("bria-rmbg", "isnet-general-use", "u2net")
 # cutout lost the foreground (measured: u2net keeps ~3% of a light subject
 # on a light background, bria-rmbg ~22% on the same frame).
 _CUTOUT_MIN_FRAC = 0.01
+# Stray alpha specks (a bright tabletop highlight, a stray antialiased edge)
+# make rembg return several disconnected components. The pipeline crops to
+# the alpha bounding box (trellis2 preprocess_image), so one speck far from
+# the subject inflates that crop and lands the subject smaller and
+# off-centre in the square the model conditions on. Keep every component at
+# least this fraction of the largest (drops specks, keeps a genuinely
+# separate part such as a detached accessory).
+_CUTOUT_KEEP_FRAC = 0.02
 _CUTOUT_SESSIONS = {}
 
 
@@ -109,6 +145,25 @@ def _alpha_fraction(out):
     import numpy as np
     alpha = np.asarray(out)[:, :, 3]
     return float((alpha > 0.8 * 255).mean())
+
+
+def _clean_cutout(out):
+    """Zero every alpha component smaller than _CUTOUT_KEEP_FRAC of the
+    largest, so the pipeline's bbox crop frames only the subject. A single
+    connected subject is returned untouched."""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    arr = np.array(out)
+    mask = arr[:, :, 3] > 200
+    labels, n = ndimage.label(mask)
+    if n <= 1:
+        return out
+    sizes = ndimage.sum(mask, labels, range(1, n + 1))
+    keep = sizes >= (_CUTOUT_KEEP_FRAC * sizes.max())
+    keep_mask = np.where(labels > 0, keep[labels - 1], False)
+    arr[:, :, 3] = np.where(keep_mask, arr[:, :, 3], 0)
+    return Image.fromarray(arr)
 
 
 def local_cutout(image):
@@ -134,11 +189,11 @@ def local_cutout(image):
         if best is None or frac > best[0]:
             best = (frac, out)
         if frac >= _CUTOUT_MIN_FRAC:
-            return out
+            return _clean_cutout(out)
     if best is None:
         raise RuntimeError("no cutout model available (%s)"
                            % "; ".join(errors))
-    return best[1]
+    return _clean_cutout(best[1])
 
 
 def _use_local_rembg():
@@ -231,8 +286,10 @@ def get_pipeline():
 
 
 def _export_mesh_glb(mesh, glb_path):
-    """Simplify + export one decoded mesh as a PBR GLB (official example.py
-    postprocess), and report the pre-decimation mesh size."""
+    """Simplify + export one decoded mesh as a PBR GLB, and report the
+    pre-decimation mesh size. Uses the configured detail levers: remesh off
+    (to_glb default; the official example.py forces remesh=True, which
+    disconnects thin features) and WEBUI_TRELLIS_DECIMATION_TARGET."""
     import o_voxel
     mesh.simplify(16777216)  # nvdiffrast limit, as in official example.py
     glb = o_voxel.postprocess.to_glb(
@@ -243,9 +300,9 @@ def _export_mesh_glb(mesh, glb_path):
         attr_layout=mesh.layout,
         voxel_size=mesh.voxel_size,
         aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-        decimation_target=1000000,
+        decimation_target=DECIMATION_TARGET,
         texture_size=4096,
-        remesh=True,
+        remesh=REMESH,
         remesh_band=1,
         remesh_project=0,
         verbose=False)
@@ -254,12 +311,23 @@ def _export_mesh_glb(mesh, glb_path):
             "faces": int(mesh.faces.shape[0])}
 
 
-def run_trellis(image, glb_path):
-    """Reconstruct one model from one already-cut-out image (RGBA); the
-    pipeline frames it itself (preprocess_image) inside run()."""
+def _run_pipeline(image, pipeline_type):
+    """Decode one mesh from one already-cut-out image (RGBA) with the given
+    pipeline_type and the configured sampler steps; the pipeline frames the
+    image itself (preprocess_image) inside run()."""
     pipeline = get_pipeline()
-    mesh = pipeline.run(image)[0]
-    return _export_mesh_glb(mesh, glb_path)
+    params = {"steps": STEPS}
+    return pipeline.run(
+        image,
+        pipeline_type=pipeline_type,
+        sparse_structure_sampler_params=params,
+        shape_slat_sampler_params=params)[0]
+
+
+def run_trellis(image, glb_path):
+    """Reconstruct one model from one already-cut-out image (RGBA) at the
+    full detail lever, and export it."""
+    return _export_mesh_glb(_run_pipeline(image, PIPELINE_TYPE), glb_path)
 
 
 def _load_cutout(photo_path):
@@ -271,26 +339,71 @@ def _load_cutout(photo_path):
     return local_cutout(image)
 
 
-def _cutout_views(photo_paths):
-    """Cut every uploaded view out and score the foreground it keeps:
-    [(path, RGBA cutout, foreground fraction), ...].
+def _recon_mesh(image):
+    """Decode one mesh from one already-cut-out image (RGBA) at the cheaper
+    view-scoring resolution; no export, so a multi-view job can score each
+    candidate before keeping one."""
+    return _run_pipeline(image, SCORE_PIPELINE_TYPE)
 
-    TRELLIS.2's released inference is single-image, and its multi-image
-    conditioning is a training capability that feeds 1..4 frames of ONE
-    rendered orbit (datasets/components.py MultiImageConditionedMixin samples
-    its views from a single transforms.json). A phone gallery is not that
-    orbit, and fusing it is worse than not fusing: measured on a 5-view phone
-    set of the same object, concatenating the views made the sampler emit one
-    ghost copy of the subject per view (several rotors and nacelles on a
-    single-rotor aircraft), while any one of those views alone gave a
-    coherent model. The job therefore reconstructs from the single view whose
-    cutout keeps the most foreground — the subject largest and least occluded
-    — and records which view that was."""
-    views = []
-    for p in photo_paths:
-        cut = _load_cutout(p)
-        views.append((p, cut, _alpha_fraction(cut)))
-    return views
+
+def _symmetry_score(vertices):
+    """Bilateral-symmetry score of a decoded mesh, pose-free: the mean chamfer
+    distance between the PCA-aligned surface points and their mirror across
+    the best of the three principal axes (lower = more symmetric), plus the
+    spike ratio max-radius / 99.5th-percentile radius (a shard indicator).
+
+    Why this picks the view. TRELLIS.2's released inference is single-image,
+    and its multi-image conditioning is a training capability that feeds 1..4
+    frames of ONE rendered orbit (datasets/components.py
+    MultiImageConditionedMixin samples its views from a single
+    transforms.json). A phone gallery is not that orbit, and fusing it is
+    worse than not fusing: measured on a 5-view phone set of the same object,
+    concatenating the views made the sampler emit one ghost copy of the
+    subject per view (several rotors on a single-rotor aircraft), while any
+    one view alone gave a coherent model. So the job keeps ONE view — but the
+    choice cannot be "most foreground": that heuristic picked a foreshortened
+    top-down shot and produced a warped model. A single-image model must
+    invent the unseen face, so the view whose model comes out most bilaterally
+    symmetric is the one it guessed most consistently: measured on the same
+    phone set, this score ranked the reference views 0.0096 (rear) / 0.0234
+    (front) against 0.027-0.036 for the foreshortened and rotor-occluded ones,
+    matching the visual ranking."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    v = vertices
+    if hasattr(v, "detach"):
+        v = v.detach().float().cpu().numpy()
+    v = np.asarray(v, dtype=np.float64)
+    if v.shape[0] > 200000:
+        rng = np.random.default_rng(0)
+        v = v[rng.choice(v.shape[0], 200000, replace=False)]
+    c = v.mean(axis=0)
+    X = v - c
+    cov = X.T @ X / len(X)
+    _, axes = np.linalg.eigh(cov)
+    P = X @ axes[:, ::-1]  # principal axes first
+    lo = np.percentile(P, 0.5, axis=0)
+    hi = np.percentile(P, 99.5, axis=0)
+    diag = float(np.linalg.norm(hi - lo)) or 1.0
+    P = P / diag
+    tree = cKDTree(P)
+    best = 2.0
+    for ax in range(3):
+        q = P.copy()
+        q[:, ax] *= -1.0
+        d, _ = tree.query(q, k=1)
+        best = min(best, float(d.mean()))
+    r = np.linalg.norm(P, axis=1)
+    spike = float(r.max() / (np.percentile(r, 99.5) + 1e-9))
+    return best, spike
+
+
+def _free_gpu():
+    """Release a scored candidate mesh before decoding the next one."""
+    import gc
+    import torch
+    gc.collect()
+    torch.cuda.empty_cache()
 
 
 def run_blender(glb_path, blend_path, render_path):
@@ -330,14 +443,33 @@ def process_job(jdir):
         selected = photos[0]
         view_scores = None
         if len(photos) >= 2:
-            views = _cutout_views([os.path.join(jdir, n) for n in photos])
-            views.sort(key=lambda v: v[2], reverse=True)
-            selected = os.path.basename(views[0][0])
-            view_scores = [[os.path.basename(p), round(f, 4)]
-                           for p, _cut, f in views]
-            log("job %s: %d views, using %s (foreground %.4f), scores %s"
-                % (jid, len(photos), selected, views[0][2], view_scores))
-            info = run_trellis(views[0][1], glb_path)
+            order = photos[:MAX_VIEWS]
+            if len(photos) > MAX_VIEWS:
+                log("job %s: %d views, scoring first %d "
+                    "(WEBUI_TRELLIS_MAX_VIEWS)" % (jid, len(photos), MAX_VIEWS))
+            view_scores = []
+            best_mesh, best_name, best_sym = None, None, None
+            for name in order:
+                mesh = _recon_mesh(_load_cutout(os.path.join(jdir, name)))
+                sym, spike = _symmetry_score(mesh.vertices)
+                view_scores.append([name, round(sym, 5), round(spike, 3)])
+                log("job %s: view %s symmetry %.5f spike %.3f"
+                    % (jid, name, sym, spike))
+                if best_mesh is None or sym < best_sym:
+                    del best_mesh  # drop the previous candidate
+                    best_mesh, best_name, best_sym = mesh, name, sym
+                else:
+                    del mesh
+                _free_gpu()
+            selected = best_name
+            log("job %s: %d views scored, using %s (symmetry %.5f)"
+                % (jid, len(order), selected, best_sym))
+            # The scored candidates were decoded at SCORE_PIPELINE_TYPE;
+            # reconstruct only the chosen view at the full detail lever.
+            del best_mesh
+            _free_gpu()
+            info = run_trellis(
+                _load_cutout(os.path.join(jdir, selected)), glb_path)
         else:
             info = run_trellis(_load_cutout(os.path.join(jdir, selected)),
                                glb_path)
