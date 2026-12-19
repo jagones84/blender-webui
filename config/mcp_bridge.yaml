@@ -1,0 +1,17 @@
+# Blender MCP bridge - official Blender Lab `blender_mcp` (see the pristine
+# clone in third-parties, never modified). Consumed by
+# source/backend/mcp_bridge.py; no value is hardcoded in code.
+# The bridge drives a dedicated SHADOW scene only: the live WebUI scene
+# (data/current.blend) is never opened by this service.
+
+blender_bin: /home/jagones/opt/blender-5.3.0-linux-arm64-preview-build-1/blender
+mcp_clone: /home/jagones/Repositories/third-parties/blender_mcp
+mcp_version: v1.0.3
+
+# Add-on socket: loopback only, never expose beyond this host.
+host: 127.0.0.1
+port: 9876
+
+shadow_dir: /home/jagones/Repositories/MyRepos/blender-webui/data/mcp_shadow
+seed_scene: /home/jagones/Repositories/MyRepos/blender-webui/examples/osprey.blend
+shadow_scene: /home/jagones/Repositories/MyRepos/blender-webui/data/mcp_shadow/shadow.blend
