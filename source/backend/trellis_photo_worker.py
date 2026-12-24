@@ -18,7 +18,9 @@ near-bird's-eye view decodes to a symmetric slab that wins min-symmetry while
 losing the object's whole height (job 20261224-101013-28af91 picked such a
 slab).
 
-The two best-scoring views are then fused into ONE reconstruction by per-view
+The views that are genuinely different orientations (up to
+MULTIVIEW_MAX_VIEWS = four canonical slots, selected by _select_multiview_views)
+are then fused into ONE reconstruction by per-view
 velocity blending (trellis_multiview.py), the multi-view technique
 ComfyUI-Trellis2 uses: every Euler step runs the model once per labelled
 canonical view and blends the per-voxel velocity by how directly each voxel
@@ -127,13 +129,16 @@ _FLAT_PENALTY = float(os.environ.get("WEBUI_TRELLIS_FLAT_PENALTY", "0.10"))
 # canopy, skids). blend_temperature was NOT the cause (2.0 with the tight crop
 # still ghosted).
 #
-# The two views are assigned to the orthogonal slots 'front' + 'right'. What
-# the blend requires is that the two photos are roughly 90 deg apart and that
-# the assignment is geometrically consistent: swapping front<->right only
-# rotates the reconstructed object, it does not distort it. _MV_EXTENT_DIFF_MIN
-# rejects a second view that decoded to the same shape as the first (a
-# near-duplicate angle would break that 90 deg assumption), in which case the
-# job falls back to the single best view. Measured on the LEGO-helicopter set
+# The chosen views are assigned to the canonical slots in the order
+# front, right, back, left. What the blend requires is that consecutive
+# photos are roughly 90 deg apart and that the assignment is geometrically
+# consistent: a global rotation of the assignment only rotates the
+# reconstructed object, it does not distort it. _MV_EXTENT_DIFF_MIN is the
+# minimum separation (L2 distance of the sorted principal-extent vectors)
+# between any two fused views, a pose-free proxy for "a genuinely different
+# angle": a near-duplicate angle assigned to an opposite slot is what
+# distorts the blend, so it is rejected and the job fuses fewer views (down
+# to a single view, declared in the UI). Measured on the LEGO-helicopter set
 # (5 photos): 2-view 1024_cascade ~316 s against ~1930 s for the previous
 # 5-view scan + single 1536_cascade reconstruction.
 USE_MULTIVIEW = os.environ.get("WEBUI_TRELLIS_MULTIVIEW", "1") == "1"
@@ -150,6 +155,9 @@ MULTIVIEW_PREPROCESS = os.environ.get(
     "WEBUI_TRELLIS_MULTIVIEW_PREPROCESS", "1") == "1"
 MULTIVIEW_PAD_FRAC = float(
     os.environ.get("WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC", "0.50"))
+# How many views the blend may fuse (the module has four canonical slots).
+MULTIVIEW_MAX_VIEWS = int(
+    os.environ.get("WEBUI_TRELLIS_MULTIVIEW_MAX_VIEWS", "4"))
 _MV_EXTENT_DIFF_MIN = float(
     os.environ.get("WEBUI_TRELLIS_MV_EXTENT_DIFF_MIN", "0.10"))
 
@@ -541,6 +549,50 @@ def _free_gpu():
     torch.cuda.empty_cache()
 
 
+# Canonical slots the multi-view blend knows, in the order chosen views fill
+# them (front/back and right/left are opposite pairs).
+_ASSIGN_SLOTS = ("front", "right", "back", "left")
+
+
+def _select_multiview_views(ranked):
+    """Pick the views to fuse, from the quality-ranked scan.
+
+    General (no per-object tuning): start from the best-quality view and
+    greedily add the next-best view whose decoded shape is a genuinely
+    different orientation, until MULTIVIEW_MAX_VIEWS. A candidate qualifies
+    when (a) its third principal extent (how 3D the decoded mesh is) is at
+    least _FLAT_EXTENT_MIN, so a near-nadir shot that decoded to a flat slab
+    is never fused as if it were a side view, and (b) against every view
+    already chosen both the third extent differs by at least
+    _MV_EXTENT_DIFF_MIN (how much thicker the mesh decodes) and the sorted
+    principal-extent vector differs by at least _MV_EXTENT_DIFF_MIN (L2) — a
+    pose-free proxy for "a different azimuth". Returns [] when fewer than two
+    views qualify, so the caller falls back to a single view.
+
+    Measured on the LEGO-helicopter set (5 photos, renders in
+    ~/trae-briefs/evidence/photo3d-compare/nv{2,3,4}_*.png): the 2-view blend
+    (photo.jpg + photo_3) is the cleanest; adding the 3/4 shot photo_2 as a
+    third view and the two near-nadir shots photo_4/photo_5 as back/left
+    smears the rotor and flattens the body. The criteria above reproduce that
+    choice (photo_2 rejected: its third extent 0.304 is only 0.071 from
+    photo.jpg's 0.375; photo_4/photo_5 rejected as flat). A gallery with more
+    genuinely orthogonal views fuses more; without camera poses, forcing
+    near-duplicate angles into opposite slots is what distorts the blend."""
+    chosen = []
+    for row in ranked:
+        if len(chosen) >= MULTIVIEW_MAX_VIEWS:
+            break
+        ext = row[3]
+        if ext[2] < _FLAT_EXTENT_MIN:
+            continue
+        if all(sum((a - b) ** 2 for a, b in zip(ext, c[3])) ** 0.5
+               >= _MV_EXTENT_DIFF_MIN
+               and abs(ext[2] - c[3][2]) >= _MV_EXTENT_DIFF_MIN
+               for c in chosen):
+            chosen.append(row)
+    return chosen if len(chosen) >= 2 else []
+
+
 def run_blender(glb_path, blend_path, render_path):
     import subprocess
     cmd = [BLENDER, "-b", "--python", RENDER_PY, "--",
@@ -591,33 +643,31 @@ def process_job(jdir):
                 ext = _principal_extents(mesh.vertices)
                 quality = _view_quality(sym, ext)
                 view_scores.append([name, round(sym, 5), round(spike, 3),
-                                    round(ext[2], 4), round(quality, 5)])
-                log("job %s: view %s symmetry %.5f spike %.3f third_extent "
-                    "%.4f quality %.5f"
-                    % (jid, name, sym, spike, ext[2], quality))
+                                    [round(e, 4) for e in ext],
+                                    round(quality, 5)])
+                log("job %s: view %s symmetry %.5f spike %.3f extents %s "
+                    "quality %.5f"
+                    % (jid, name, sym, spike, [round(e, 3) for e in ext],
+                       quality))
                 del mesh
                 _free_gpu()
             ranked = sorted(view_scores, key=lambda r: r[4])
             selected = ranked[0][0]
             log("job %s: %d views scored, best %s (quality %.5f)"
                 % (jid, len(order), selected, ranked[0][4]))
-            # Genuine multi-view: pair the best view with the next-best one
-            # whose decoded shape is genuinely a different angle (see
-            # _MV_EXTENT_DIFF_MIN), and blend the two instead of falling back
-            # to a single-image reconstruction.
-            second = None
-            if USE_MULTIVIEW:
-                for r in ranked[1:]:
-                    if abs(r[3] - ranked[0][3]) >= _MV_EXTENT_DIFF_MIN:
-                        second = r[0]
-                        break
-            if second is not None:
-                view_assignments = {"front": selected, "right": second}
-                log("job %s: multiview %s front=%s right=%s"
-                    % (jid, MULTIVIEW_PIPELINE_TYPE, selected, second))
+            # Genuine multi-view: fuse every view that is a genuinely different
+            # orientation (see _select_multiview_views), up to
+            # MULTIVIEW_MAX_VIEWS, instead of dumping the gallery into one
+            # image conditioning (which ghosted) or using a single view.
+            slots = _select_multiview_views(ranked) if USE_MULTIVIEW else []
+            if slots:
+                view_assignments = {_ASSIGN_SLOTS[i]: row[0]
+                                    for i, row in enumerate(slots)}
+                log("job %s: multiview %s slots=%s"
+                    % (jid, MULTIVIEW_PIPELINE_TYPE, view_assignments))
                 import trellis_multiview as mv
-                imgs = {"front": _load_cutout(os.path.join(jdir, selected)),
-                        "right": _load_cutout(os.path.join(jdir, second))}
+                imgs = {s: _load_cutout(os.path.join(jdir, n))
+                        for s, n in view_assignments.items()}
                 mesh = mv.reconstruct(
                     get_pipeline(), imgs,
                     pipeline_type=MULTIVIEW_PIPELINE_TYPE,
@@ -628,11 +678,11 @@ def process_job(jdir):
                 info = _export_mesh_glb(mesh, glb_path)
                 del mesh
                 _free_gpu()
-                engine_detail = "multiview-2views"
+                engine_detail = "multiview-%dviews" % len(slots)
             else:
                 if USE_MULTIVIEW:
-                    log("job %s: no second view far enough from %s (extent "
-                        "delta < %.2f), single-view"
+                    log("job %s: no second view far enough from %s "
+                        "(extent separation < %.2f), single-view"
                         % (jid, selected, _MV_EXTENT_DIFF_MIN))
                 info = run_trellis(
                     _load_cutout(os.path.join(jdir, selected)), glb_path)

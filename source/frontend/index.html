@@ -2295,10 +2295,11 @@ async function refreshPhotoJobs(){
       const d=document.createElement("div"); d.className="jobrow";
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
         (job.photo_count>1?(" \u00b7 "+job.photo_count+" foto"):"")+
-        /* Onestà su cosa ha usato il motore: il worker multi-vista fonde DUE
-           viste (job.view_assignments: front/right) in un solo modello; un job
-           a vista singola scrive job.source_photo. La riga dice quali foto
-           sono entrate nel modello, così l'operatore sa da dove viene. */
+        /* Onestà su cosa ha usato il motore: il worker multi-vista fonde le
+           foto che sono orientamenti diversi (job.view_assignments: fino a 4
+           slot front/right/back/left) in un solo modello; un job a vista
+           singola scrive job.source_photo. La riga dice quali foto sono
+           entrate nel modello, così l'operatore sa da dove viene. */
         (job.status==="done"&&job.view_assignments
           ?(" \u00b7 viste: "+Object.values(job.view_assignments).join("+"))
           :(job.status==="done"&&job.source_photo
