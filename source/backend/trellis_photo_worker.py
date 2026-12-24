@@ -49,6 +49,8 @@ import time
 import traceback
 from datetime import datetime, timezone
 
+from PIL import Image
+
 os.environ.setdefault("ATTN_BACKEND", "sdpa")
 os.environ.setdefault("SPARSE_ATTN_BACKEND", "sdpa")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -194,89 +196,18 @@ _PIPELINE = None
 _PIPELINE_ERROR = None
 
 
-# Foreground matting checkpoints in preference order: BRIA RMBG 2.0 first
-# (the very checkpoint pipeline.json names as rembg_model), then the other
-# rembg alternatives. A host where a checkpoint is not cached, or where it
-# returns an empty mask, moves on to the next one instead of failing the job
-# or feeding the encoder a background-only cutout.
-_CUTOUT_MODELS = ("bria-rmbg", "isnet-general-use", "u2net")
-# A real subject covers at least this fraction of the frame. Below it the
-# cutout lost the foreground (measured: u2net keeps ~3% of a light subject
-# on a light background, bria-rmbg ~22% on the same frame).
-_CUTOUT_MIN_FRAC = 0.01
-# Stray alpha specks (a bright tabletop highlight, a stray antialiased edge)
-# make rembg return several disconnected components. The pipeline crops to
-# the alpha bounding box (trellis2 preprocess_image), so one speck far from
-# the subject inflates that crop and lands the subject smaller and
-# off-centre in the square the model conditions on. Keep every component at
-# least this fraction of the largest (drops specks, keeps a genuinely
-# separate part such as a detached accessory).
-_CUTOUT_KEEP_FRAC = 0.02
-_CUTOUT_SESSIONS = {}
-
-
-def _cutout_session(model):
-    global _CUTOUT_SESSIONS
-    if model not in _CUTOUT_SESSIONS:
-        from rembg import new_session
-        _CUTOUT_SESSIONS[model] = new_session(model)
-    return _CUTOUT_SESSIONS[model]
-
-
-def _alpha_fraction(out):
-    """Fraction of the frame the cutout marks as foreground."""
-    import numpy as np
-    alpha = np.asarray(out)[:, :, 3]
-    return float((alpha > 0.8 * 255).mean())
-
-
-def _clean_cutout(out):
-    """Zero every alpha component smaller than _CUTOUT_KEEP_FRAC of the
-    largest, so the pipeline's bbox crop frames only the subject. A single
-    connected subject is returned untouched."""
-    import numpy as np
-    from PIL import Image
-    from scipy import ndimage
-    arr = np.array(out)
-    mask = arr[:, :, 3] > 200
-    labels, n = ndimage.label(mask)
-    if n <= 1:
-        return out
-    sizes = ndimage.sum(mask, labels, range(1, n + 1))
-    keep = sizes >= (_CUTOUT_KEEP_FRAC * sizes.max())
-    keep_mask = np.where(labels > 0, keep[labels - 1], False)
-    arr[:, :, 3] = np.where(keep_mask, arr[:, :, 3], 0)
-    return Image.fromarray(arr)
+# The foreground cutout + the M5 preprocessing stage now live in
+# trellis_preprocess.py (one place for the model chain, the specular step and
+# the set harmonisation). The worker runs that stage up front (process_job)
+# and its single-image path delegates here.
+import trellis_preprocess as prep  # noqa: E402
 
 
 def local_cutout(image):
-    """Local foreground cutout -> RGBA with a real alpha channel, which is
-    what the pipeline consumes. Walks _CUTOUT_MODELS and returns the first
-    model's mask that actually found a subject; if none reaches
-    _CUTOUT_MIN_FRAC the best of them is returned, and if no model is usable
-    at all it raises (a job that silently reconstructs the raw photo, with
-    the background included, would produce a wrong model)."""
-    from rembg import remove
-    rgb = image.convert("RGB")
-    best = None
-    errors = []
-    for model in _CUTOUT_MODELS:
-        try:
-            out = remove(rgb, session=_cutout_session(model))
-        except Exception as e:  # checkpoint missing / download not allowed
-            errors.append("%s: %s" % (model, e))
-            continue
-        if out.mode != "RGBA":
-            out = out.convert("RGBA")
-        frac = _alpha_fraction(out)
-        if best is None or frac > best[0]:
-            best = (frac, out)
-        if frac >= _CUTOUT_MIN_FRAC:
-            return _clean_cutout(out)
-    if best is None:
-        raise RuntimeError("no cutout model available (%s)"
-                           % "; ".join(errors))
-    return _clean_cutout(best[1])
+    """Local foreground cutout -> RGBA (delegates to the preprocessing
+    module, which owns the model chain and the speck cleanup)."""
+    return prep.cutout_image(image)
+
 
 
 def _use_local_rembg():
@@ -632,6 +563,27 @@ def process_job(jdir):
         glb_path = os.path.join(USER_SCENES, stem + ".glb")
         blend_path = os.path.join(USER_SCENES, stem + ".blend")
         render_path = os.path.join(jdir, "render.png")
+        # M5 preprocessing stage: turn the raw gallery into a coherent set
+        # (cutout -> specular reduction -> set harmonisation) BEFORE any view
+        # is scored/fused. Its report goes into status.json so a skipped step
+        # is never silent. A stage failure falls back to the raw photos.
+        try:
+            prep_report = prep.preprocess_job(jdir, photos, log=log)
+        except Exception as e:
+            prep_report = {"enabled": True, "error": str(e)[:300],
+                           "outputs": {}}
+            log("job %s: preprocessing failed, using raw photos: %s"
+                % (jid, e))
+
+        def view_img(name):
+            """The preprocessed RGBA cutout when the stage produced one, else
+            the on-the-fly cutout of the raw photo (honest fallback)."""
+            rel = (prep_report.get("outputs") or {}).get(name)
+            rp = os.path.join(jdir, rel) if rel else ""
+            if rp and os.path.isfile(rp):
+                return Image.open(rp)
+            return _load_cutout(os.path.join(jdir, name))
+
         selected = photos[0]
         view_scores = None
         view_assignments = None
@@ -643,7 +595,7 @@ def process_job(jdir):
                     "(WEBUI_TRELLIS_MAX_VIEWS)" % (jid, len(photos), MAX_VIEWS))
             view_scores = []
             for name in order:
-                mesh = _recon_mesh(_load_cutout(os.path.join(jdir, name)))
+                mesh = _recon_mesh(view_img(name))
                 sym, spike = _symmetry_score(mesh.vertices)
                 ext = _principal_extents(mesh.vertices)
                 quality = _view_quality(sym, ext)
@@ -671,7 +623,7 @@ def process_job(jdir):
                 log("job %s: multiview %s slots=%s"
                     % (jid, MULTIVIEW_PIPELINE_TYPE, view_assignments))
                 import trellis_multiview as mv
-                imgs = {s: _load_cutout(os.path.join(jdir, n))
+                imgs = {s: view_img(n)
                         for s, n in view_assignments.items()}
                 mesh = mv.reconstruct(
                     get_pipeline(), imgs,
@@ -689,11 +641,9 @@ def process_job(jdir):
                     log("job %s: no second view far enough from %s "
                         "(extent separation < %.2f), single-view"
                         % (jid, selected, _MV_EXTENT_DIFF_MIN))
-                info = run_trellis(
-                    _load_cutout(os.path.join(jdir, selected)), glb_path)
+                info = run_trellis(view_img(selected), glb_path)
         else:
-            info = run_trellis(_load_cutout(os.path.join(jdir, selected)),
-                               glb_path)
+            info = run_trellis(view_img(selected), glb_path)
         run_blender(glb_path, blend_path, render_path)
         job.pop("error", None)
         job.update({
@@ -706,6 +656,7 @@ def process_job(jdir):
             "view_scores": view_scores,
             "view_assignments": view_assignments,
             "engine_detail": engine_detail,
+            "preprocess": prep_report,
             "model": MODEL_ID,
             "mesh": info,
             "elapsed_sec": round(time.time() - t0, 1),

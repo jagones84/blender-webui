@@ -540,6 +540,31 @@ class Handler(BaseHTTPRequestHandler):
                     self.serve_file(fp)
                 else:
                     self.send_json({"ok": False, "error": "file not found"}, 404)
+            elif job and parts[3:4] == ["sheet"]:
+                # M5 preprocessing: the before/after sheet of the whole set
+                # (<job>/preprocessed/sheet.png), so the operator can SEE what
+                # the stage did. basename() keeps the path inside the job.
+                fp = os.path.join(PHOTO_JOBS, jid, "preprocessed", "sheet.png")
+                if os.path.isfile(fp):
+                    self.serve_file(fp)
+                else:
+                    self.send_json({"ok": False, "error": "no prep sheet"}, 404)
+            elif job and parts[3:4] == ["prep"] and len(parts) >= 5:
+                fp = os.path.join(PHOTO_JOBS, jid, "preprocessed",
+                                  os.path.basename(parts[4]))
+                if os.path.isfile(fp):
+                    self.serve_file(fp)
+                else:
+                    self.send_json({"ok": False, "error": "file not found"}, 404)
+            elif job and parts[3:4] == ["src"] and len(parts) >= 5:
+                # M5: the SOURCE photo of the job by name, so the UI can show
+                # a thumbnail per uploaded photo (only the first was reachable
+                # through /photo). basename() keeps the path inside the job.
+                fp = os.path.join(PHOTO_JOBS, jid, os.path.basename(parts[4]))
+                if os.path.isfile(fp):
+                    self.serve_file(fp)
+                else:
+                    self.send_json({"ok": False, "error": "file not found"}, 404)
             elif job:
                 self.send_json({"ok": True, "job": job})
             else:

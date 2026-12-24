@@ -2324,6 +2324,19 @@ async function refreshPhotoJobs(){
       if(job.status==="done"&&job.render){ const b=document.createElement("button"); b.type="button";
         b.textContent="Render"; b.style.marginLeft="4px";
         b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/render"); d.append(b); }
+      /* Preprocessing M5: il foglio prima/dopo del set (originale | cutout |
+         finale) va mostrato, così l'operatore VEDE cosa ha fatto lo stadio.
+         Se un passo è stato saltato, la riga lo dice (mai silenzioso). */
+      if(job.preprocess&&job.preprocess.sheet){ const b=document.createElement("button"); b.type="button";
+        b.textContent="Preproc"; b.style.marginLeft="4px";
+        b.title="Preprocessing foto: originale | sfondo rimosso | set coerente";
+        b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/sheet"); d.append(b); }
+      if(job.preprocess&&(job.preprocess.skipped||[]).length){
+        const sp=document.createElement("span"); sp.className="joberr";
+        const s=job.preprocess.skipped[0];
+        sp.textContent="preproc: "+s.step+" saltato";
+        sp.title=job.preprocess.skipped.map(x=>x.photo+": "+x.reason).join("\n");
+        d.append(sp); }
       /* Il modello generato va APERTO con un tocco: prima la riga mostrava
          solo le immagini e l'operatore (2026-12-18) non trovava il risultato. */
       if(job.status==="done"&&(job.blend||job.scene)){ const b=document.createElement("button"); b.type="button";
@@ -2343,6 +2356,28 @@ async function refreshPhotoJobs(){
           setStatus("Job "+(job.name||job.id)+" cancellato","ok"); refreshPhotoJobs();
         }catch(e){ setStatus("Errore cancellazione: "+e.message,"err"); } };
       d.append(del);
+      /* M5: le foto del job restano legate al job e alla scena. Per ogni foto
+         caricata si mostrano DUE anteprime - la SORGENTE e la PREPROCESSATA -
+         cliccabili a piena dimensione. Così, riaprendo l'app in qualsiasi
+         momento, John vede da quali foto è nato il modello senza cercare le
+         cartelle su disco. */
+      const outs=(job.preprocess&&job.preprocess.outputs)||{};
+      const strip=document.createElement("div");
+      strip.style.cssText="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px";
+      (job.photos||[]).forEach(p=>{
+        const cell=document.createElement("div");
+        cell.style.cssText="display:flex;gap:2px";
+        const mk=(src,t,col)=>{ const im=document.createElement("img");
+          im.src=src; im.title=t; im.onclick=()=>showImg(src);
+          im.style.cssText="width:46px;height:46px;object-fit:cover;border:1px solid "+col+";border-radius:3px;cursor:pointer";
+          return im; };
+        cell.append(mk("/api/photo_jobs/"+job.id+"/src/"+encodeURIComponent(p),
+                       "Sorgente: "+p,"#555"));
+        if(outs[p]) cell.append(mk("/api/photo_jobs/"+job.id+"/prep/"+encodeURIComponent(outs[p].split("/").pop()),
+                       "Preprocessata: "+p,"#2f8f6f"));
+        strip.append(cell);
+      });
+      if(strip.children.length) d.append(strip);
       box.append(d);
     });
   }catch(e){ /* backend non pronto: riprova al prossimo giro */ }
