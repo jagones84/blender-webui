@@ -8,19 +8,23 @@ photo at the previous step and records WHY in the report -> status.json):
 
 1. cutout    — foreground -> clean RGBA. birefnet-general (BiRefNet, MIT;
                Peng et al., CAAI AIR 2024), fallback bria-rmbg / isnet / u2net.
-2. specular  — specular-highlight reduction with StableDelight (Stable-X,
-               Apache-2.0) in its OWN venv, applied CONDITIONALLY as a
-               highlight blend so thin / semi-transparent parts are not
-               damaged. No venv -> SKIPPED with the reason.
+2. specular  — specular-highlight reduction on the object only by the Shen &
+               Zheng (2009) specular-free / intensity-ratio method, the
+               algorithm the SIHR toolbox implements (vitorsr/SIHR,
+               BSD-2-Clause, 'Shen2009'): pure numpy/scipy, CPU, deterministic,
+               zero VRAM. Chosen over a StableDelight diffusion step by a
+               measured A/B (see .trae/rules/photo-to-3d.md): equal-or-better
+               targeted correction, but no GPU, no venv/shim, and reproducible
+               (a diffusion step re-renders the whole surface and is not).
+               A photo with no significant highlight is left untouched.
 3. harmonize — one exposure/colour balance for the whole set (Reinhard et al.
                2001). Centre/scale stays downstream (multiview pad / crop).
 
-Full rationale, measurements and the per-step fallbacks live in
-.trae/rules/photo-to-3d.md and doc/FUNCTION_MATRIX.md. Outputs: <job>/
-preprocessed/<name>.png + sheet.png (original | cutout | final).
+Full rationale and measurements live in .trae/rules/photo-to-3d.md and
+doc/FUNCTION_MATRIX.md. Outputs: <job>/preprocessed/<name>.png + sheet.png
+(original | cutout | final).
 """
 import os
-import subprocess
 import sys
 
 import numpy as np
@@ -33,13 +37,16 @@ CUTOUT_MODELS = tuple(
 CUTOUT_MIN_FRAC = float(os.environ.get("WEBUI_PREP_CUTOUT_MIN_FRAC", "0.01"))
 CUTOUT_KEEP_FRAC = float(os.environ.get("WEBUI_PREP_CUTOUT_KEEP_FRAC", "0.02"))
 _SESSIONS = {}
-SPECULAR = os.environ.get("WEBUI_PREP_SPECULAR", "auto")  # auto|off|on
-DELIGHT_PY = os.environ.get(
-    "WEBUI_PREP_DELIGHT_PY",
-    os.path.expanduser("~/Repositories/third-parties/StableDelight/.venv/bin/python"))
-# Highlight if the source is >= this many brightness levels above the diffuse estimate.
-SPECULAR_BLEND_T = float(os.environ.get("WEBUI_PREP_SPECULAR_BLEND_T", "12"))
-DELIGHT_TIMEOUT = int(os.environ.get("WEBUI_PREP_DELIGHT_TIMEOUT", "900"))
+# specular: Shen2009 gates (fractions of the object). A pixel is specular only
+# when its smallest channel is above BOTH Tv (mean+nu*std) and CLIP, so a
+# light/white object is not flagged whole (measured on the LEGO set: without
+# the clip the body is corrected and its diffuse white darkens).
+SPECULAR = os.environ.get("WEBUI_PREP_SPECULAR", "shen")  # shen|off
+SPEC_NU = float(os.environ.get("WEBUI_PREP_SPECULAR_NU", "0.5"))
+SPEC_CLIP = float(os.environ.get("WEBUI_PREP_SPECULAR_CLIP", "0.80"))
+SPEC_MIN_FRAC = float(os.environ.get("WEBUI_PREP_SPECULAR_MIN_FRAC", "0.002"))
+SPEC_MAX_FRAC = float(os.environ.get("WEBUI_PREP_SPECULAR_MAX_FRAC", "0.30"))
+SPEC_MAX_DROP = float(os.environ.get("WEBUI_PREP_SPECULAR_MAX_DROP", "0.30"))
 HARMONIZE = os.environ.get("WEBUI_PREP_HARMONIZE", "1") == "1"
 
 
@@ -64,8 +71,8 @@ def _clean_cutout(out):
     if n <= 1:
         return out
     sizes = ndimage.sum(arr[:, :, 3] > 200, labels, range(1, n + 1))
-    keep = np.where(labels > 0, sizes[labels - 1] >= CUTOUT_KEEP_FRAC * sizes.max(),
-                    False)
+    keep = np.where(labels > 0,
+                    sizes[labels - 1] >= CUTOUT_KEEP_FRAC * sizes.max(), False)
     arr[:, :, 3] = np.where(keep, arr[:, :, 3], 0)
     return Image.fromarray(arr)
 
@@ -95,73 +102,60 @@ def cutout_image(image):
     return _clean_cutout(best[1])
 
 
-def _blend_highlights(src_rgba, dst_rgb):
-    """Apply StableDelight's diffuse estimate only where it removed glare:
-    mask = clip((lum(src) - lum(dst)) / T, 0, 1), object pixels only; a pixel
-    the model did not darken keeps the source value. Keeps the alpha."""
-    s = np.asarray(src_rgba).astype(np.float32)
-    d = np.asarray(dst_rgb.resize(src_rgba.size, Image.LANCZOS)).astype(np.float32)
-    lum = lambda a: 0.299 * a[:, :, 0] + 0.587 * a[:, :, 1] + 0.114 * a[:, :, 2]
-    m = np.clip((lum(s) - lum(d)) / max(SPECULAR_BLEND_T, 1e-6), 0.0, 1.0)
-    m = (m * (s[:, :, 3] > 0))[:, :, None]
-    out = s.copy()
-    out[:, :, :3] = s[:, :, :3] * (1.0 - m) + d * m
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+def reduce_specular(rgba, nu=SPEC_NU, clip=SPEC_CLIP, min_frac=SPEC_MIN_FRAC,
+                    max_frac=SPEC_MAX_FRAC, max_drop=SPEC_MAX_DROP):
+    """Shen & Zheng (2009) specular highlight reduction, object only.
 
-
-def _specular_set(cut, report, log):
-    """Reduce specular highlights on every cutout, in ONE StableDelight
-    subprocess (the model loads once for the whole set). Returns {name: RGBA};
-    a photo that could not be delighted keeps its cutout and records why."""
-    if SPECULAR == "off":
-        report["specular"] = "off (WEBUI_PREP_SPECULAR=off)"
-        return cut
-    if not os.path.isfile(DELIGHT_PY):
-        why = "no isolated venv at %s" % DELIGHT_PY
-        report["skipped"] += [{"step": "specular", "photo": n,
-                               "reason": "backend unavailable: %s" % why}
-                              for n in cut]
-        report["specular"] = "skipped: %s" % why
-        return cut
-    import shutil
-    import tempfile
-    d = tempfile.mkdtemp(prefix="bwprep-")
-    idir, odir = os.path.join(d, "in"), os.path.join(d, "out")
-    os.makedirs(idir)
-    os.makedirs(odir)
-    for n, im in cut.items():
-        im.convert("RGB").save(os.path.join(idir, os.path.splitext(n)[0] + ".png"))
-    try:
-        # Do NOT let the child inherit expandable_segments: it makes the
-        # primary-context reservation OOM on this unified-memory GB10 host.
-        env = {k: v for k, v in os.environ.items()
-               if k != "PYTORCH_CUDA_ALLOC_CONF"}
-        r = subprocess.run([DELIGHT_PY, os.path.abspath(__file__),
-                            "--delight-apply-batch", idir, odir],
-                           capture_output=True, text=True,
-                           timeout=DELIGHT_TIMEOUT, env=env)
-        ok_run = r.returncode == 0
-        tail = (r.stdout + r.stderr).strip().splitlines()
-    except subprocess.TimeoutExpired:
-        ok_run, tail = False, ["timeout > %ds" % DELIGHT_TIMEOUT]
-    out = {}
-    for n, im in cut.items():
-        op = os.path.join(odir, os.path.splitext(n)[0] + ".png")
-        if ok_run and os.path.isfile(op):
-            out[n] = _blend_highlights(im, Image.open(op))
-        else:
-            out[n] = im
-            report["skipped"].append(
-                {"step": "specular", "photo": n,
-                 "reason": "StableDelight: %s" % (tail[-1] if tail else "failed")[:200]})
-    report["specular"] = ("applied" if ok_run else "failed") + \
-        " (blend T=%.0f, %d/%d)%s" % (
-            SPECULAR_BLEND_T,
-            sum(1 for n in out if out[n] is not cut[n]), len(cut),
-            "" if ok_run else ": " + (tail[-1] if tail else "failed"))
-    shutil.rmtree(d, ignore_errors=True)
-    log("specular: %s" % report["specular"])
-    return out
+    The largest achromatic bright region (the highlight) and its surrounding
+    ring give a per-channel coefficient k = (I_dom - I_ring) / (b_dom - b_ring)
+    that is subtracted from the image, b = min(RGB) - max(mean+nu*std, clip).
+    Returns (RGBA, info); info['applied'] is False with a reason when no
+    significant highlight is found, so a matte photo is left untouched."""
+    from scipy import ndimage
+    arr = np.asarray(rgba).astype(np.float32) / 255.0
+    rgb, alpha = arr[:, :, :3], arr[:, :, 3]
+    obj = alpha > 0.5
+    n_obj = int(obj.sum())
+    if n_obj < 64:
+        return rgba, {"applied": False, "reason": "empty cutout"}
+    i_min = rgb.min(axis=2)
+    tv = i_min[obj].mean() + nu * i_min[obj].std()
+    thr = max(tv, clip)
+    beta = np.where(obj & (i_min > thr), i_min - thr, 0.0).astype(np.float32)
+    bmax = float(beta.max())
+    if bmax <= 1e-3:
+        return rgba, {"applied": False,
+                      "reason": "no specular highlight (min-channel below Tv/clip)"}
+    dom_mask = beta > 0.1 * bmax
+    labels, n = ndimage.label(dom_mask)
+    if n == 0:
+        return rgba, {"applied": False, "reason": "no highlight region"}
+    sizes = ndimage.sum(dom_mask, labels, range(1, n + 1))
+    dom = labels == (1 + int(np.argmax(sizes)))
+    frac = float(dom.sum()) / n_obj
+    if frac < min_frac:
+        return rgba, {"applied": False,
+                      "reason": "highlight too small (%.4f < %.4f)" % (frac, min_frac)}
+    if frac > max_frac:
+        return rgba, {"applied": False,
+                      "reason": "highlight covers the object (%.2f > %.2f)" % (frac, max_frac)}
+    ring = ndimage.binary_dilation(dom, np.ones((5, 5), bool)) & ~dom & obj
+    if ring.sum() < 16:
+        return rgba, {"applied": False, "reason": "no surrounding region to fit"}
+    b_dom, b_sur = float(beta[dom].mean()), float(beta[ring].mean())
+    denom = b_dom - b_sur
+    if abs(denom) < 1e-4:
+        return rgba, {"applied": False, "reason": "degenerate coefficient"}
+    k = np.clip((rgb[dom].mean(0) - rgb[ring].mean(0)) / denom, 0.0, None)
+    if not np.all(np.isfinite(k)):
+        return rgba, {"applied": False, "reason": "non-finite coefficient"}
+    rgb_d = np.clip(rgb - np.minimum(k[None, None, :] * beta[:, :, None], max_drop),
+                    0.0, 1.0)
+    out = np.concatenate([rgb_d, alpha[:, :, None]], axis=2)
+    info = {"applied": True, "highlight_frac": round(frac, 4),
+            "k": [round(float(v), 3) for v in k],
+            "mean_drop": round(float((rgb.max(2)[dom] - rgb_d.max(2)[dom]).mean()), 4)}
+    return Image.fromarray((out * 255 + 0.5).astype(np.uint8)), info
 
 
 def _harmonize_set(items):
@@ -171,8 +165,8 @@ def _harmonize_set(items):
     for _name, im in items:
         a = np.asarray(im).astype(np.float32)
         m = a[:, :, 3] > 128
-        stats.append(None if not m.any()
-                     else (a[:, :, :3][m].mean(0), a[:, :, :3][m].std(0) + 1e-6))
+        stats.append(None if not m.any() else
+                     (a[:, :, :3][m].mean(0), a[:, :, :3][m].std(0) + 1e-6))
     valid = [s for s in stats if s]
     if len(valid) < 2:
         return items, "skipped: <2 photos with a foreground"
@@ -223,7 +217,7 @@ def preprocess_job(jdir, names, log=print):
     stored in status.json["preprocess"]). A per-photo failure never raises:
     that photo is left at its last good step and the reason is recorded."""
     report = {"enabled": True, "photos": {}, "skipped": [], "outputs": {},
-              "sheet": None, "harmonize": None, "specular": None,
+              "sheet": None, "harmonize": None, "specular": SPECULAR,
               "models": {"cutout": CUTOUT_MODELS[0], "specular": SPECULAR,
                          "harmonize": HARMONIZE}}
     outdir = os.path.join(jdir, "preprocessed")
@@ -249,13 +243,20 @@ def preprocess_job(jdir, names, log=print):
                                       "reason": info["error"]})
             continue
         info["steps"]["cutout"] = {"alpha_frac": round(_alpha_fraction(cut[name]), 4)}
+        if SPECULAR == "shen":
+            cut[name], s = reduce_specular(cut[name])
+            info["steps"]["specular"] = s
+            if not s.get("applied"):
+                report["skipped"].append({"step": "specular", "photo": name,
+                                          "reason": s.get("reason", "not applied")})
+        else:
+            info["steps"]["specular"] = {"applied": False, "reason": "off"}
         order.append(name)
-    spec = _specular_set(cut, report, log) if cut else {}
     if HARMONIZE and len(order) >= 2:
-        final, report["harmonize"] = _harmonize_set([(n, spec[n]) for n in order])
+        final, report["harmonize"] = _harmonize_set([(n, cut[n]) for n in order])
         final = dict(final)
     else:
-        final = {n: spec[n] for n in order}
+        final = {n: cut[n] for n in order}
         report["harmonize"] = "off" if not HARMONIZE else "skipped: <2 usable photos"
     for name in order:
         rp = os.path.join(outdir, os.path.splitext(name)[0] + ".png")
@@ -271,25 +272,5 @@ def preprocess_job(jdir, names, log=print):
     return report
 
 
-def _cli():
-    """Entry point run INSIDE the isolated StableDelight venv:
-    python trellis_preprocess.py --delight-apply-batch IN_DIR OUT_DIR"""
-    if len(sys.argv) == 4 and sys.argv[1] == "--delight-apply-batch":
-        import torch
-        import torch.hub
-        pred = torch.hub.load(
-            os.path.expanduser("~/Repositories/third-parties/StableDelight"),
-            "StableDelight_turbo", source="local", trust_repo=True)
-        idir, odir = sys.argv[2], sys.argv[3]
-        for fn in sorted(os.listdir(idir)):
-            if fn.lower().endswith(".png"):
-                img = Image.open(os.path.join(idir, fn))
-                with torch.inference_mode():
-                    out = pred(img)
-                out.convert("RGB").save(os.path.join(odir, fn))
-        return
-    sys.exit("usage: trellis_preprocess.py --delight-apply-batch IN_DIR OUT_DIR")
-
-
 if __name__ == "__main__":
-    _cli()
+    sys.exit("trellis_preprocess is a library imported by trellis_photo_worker")
