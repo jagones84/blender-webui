@@ -183,6 +183,7 @@ if("serviceWorker" in navigator){
   .thumb .rm:hover{background:#8a4444}
   #photojobs .empty{color:var(--dim);font-size:12px;padding:3px 0}
   .jobrow{padding:3px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
+  .jobrow .joberr{display:block;color:#e08a8a;white-space:pre-wrap;word-break:break-word;margin-top:2px}
   .jobrow .del{color:#e08a8a;border-color:#5a3a3a}
   .jobrow .del:hover{background:#43272a;color:#fff}
   #statuspill{position:absolute;left:10px;bottom:8px;z-index:10;background:var(--glass);
@@ -2295,6 +2296,15 @@ async function refreshPhotoJobs(){
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
         (job.photo_count>1?(" \u00b7 "+job.photo_count+" foto"):"")+
         (job.scene?(" \u00b7 scena: "+job.scene):"");
+      /* Ogni job fallito deve dire PERCHE': la riga mostra il motivo
+         registrato dal worker in job.error (status.json), non solo
+         "failed". Il testo completo resta nel tooltip. */
+      if(job.status==="failed"&&job.error){
+        const err=document.createElement("span"); err.className="joberr";
+        err.textContent="motivo: "+String(job.error).trim();
+        err.title=String(job.error).trim();
+        d.append(err);
+      }
       /* Foto e render DEL JOB (endpoint per-job): senza, l'unica
          immagine render in app era /files/render.png condiviso, che
          restava quello del turbofan per ogni foto caricata (bug

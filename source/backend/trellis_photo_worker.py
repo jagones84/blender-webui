@@ -262,6 +262,30 @@ def _patch_dinov3_features():
     ife.DinoV3FeatureExtractor.extract_features = extract_features
 
 
+def _init_cuda_context():
+    """Create the CUDA primary context BEFORE the CPU pipeline load.
+
+    The worker sets PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True, as the
+    upstream TRELLIS.2 example.py does ("can save GPU memory"). On this GB10
+    unified-memory host (driver 580.196.07, CUDA 13) PyTorch's
+    expandable-segments allocator needs a large free block at primary-context
+    creation (cuDevicePrimaryCtxRetain). The first CUDA touch in a job used to
+    be get_cond -> image_cond_model.to(), which runs AFTER ~26 GB of model
+    weights are resident in RAM and the machine is otherwise busy; the
+    reservation then fails and the job dies with "CUDA error: out of memory
+    ... cuDevicePrimaryCtxRetain" (job 20261224-101013-28af91). Touching the
+    device here, while RAM is still free, creates the same context up front
+    and removes the failure. Measured on this host: a fresh process creates
+    the context fine even with ~60 GB resident, while a process that already
+    holds the pipeline fails; a context created first lets a later ~55 GB CPU
+    load and a GPU allocation both succeed."""
+    import torch
+    if not torch.cuda.is_initialized():
+        torch.cuda.init()
+    torch.zeros(1, device="cuda")  # force the primary context to materialise
+    torch.cuda.empty_cache()
+
+
 def get_pipeline():
     global _PIPELINE, _PIPELINE_ERROR
     if _PIPELINE is None:
@@ -270,6 +294,7 @@ def get_pipeline():
             # (e.g. gated HF weights): fail fast until service restart.
             raise RuntimeError("pipeline load previously failed: %s"
                                % _PIPELINE_ERROR)
+        _init_cuda_context()
         from trellis2.pipelines import Trellis2ImageTo3DPipeline
         _use_local_rembg()
         _patch_dinov3_features()
