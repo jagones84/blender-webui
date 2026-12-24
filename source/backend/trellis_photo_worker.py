@@ -557,33 +557,38 @@ _ASSIGN_SLOTS = ("front", "right", "back", "left")
 def _select_multiview_views(ranked):
     """Pick the views to fuse, from the quality-ranked scan.
 
-    General (no per-object tuning): start from the best-quality view and
-    greedily add the next-best view whose decoded shape is a genuinely
-    different orientation, until MULTIVIEW_MAX_VIEWS. A candidate qualifies
-    when (a) its third principal extent (how 3D the decoded mesh is) is at
-    least _FLAT_EXTENT_MIN, so a near-nadir shot that decoded to a flat slab
-    is never fused as if it were a side view, and (b) against every view
-    already chosen both the third extent differs by at least
-    _MV_EXTENT_DIFF_MIN (how much thicker the mesh decodes) and the sorted
-    principal-extent vector differs by at least _MV_EXTENT_DIFF_MIN (L2) — a
-    pose-free proxy for "a different azimuth". Returns [] when fewer than two
-    views qualify, so the caller falls back to a single view.
+    General (no per-object tuning): take the best-quality view, then always a
+    second view (so a multi-photo job is genuinely multi-view, not
+    single-image), then greedily add more genuinely-different orientations up
+    to MULTIVIEW_MAX_VIEWS. A candidate is skipped when its third principal
+    extent (how 3D the decoded mesh is) is below _FLAT_EXTENT_MIN, so a
+    near-nadir shot that decoded to a flat slab is never fused as if it were
+    a side view. For the third and later views a candidate must also differ
+    from every view already chosen in BOTH the third extent and the sorted
+    principal-extent vector by at least _MV_EXTENT_DIFF_MIN — a pose-free
+    proxy for "a different azimuth". Returns [] when fewer than two views are
+    usable, so the caller falls back to a single view.
 
     Measured on the LEGO-helicopter set (5 photos, renders in
     ~/trae-briefs/evidence/photo3d-compare/nv{2,3,4}_*.png): the 2-view blend
     (photo.jpg + photo_3) is the cleanest; adding the 3/4 shot photo_2 as a
     third view and the two near-nadir shots photo_4/photo_5 as back/left
-    smears the rotor and flattens the body. The criteria above reproduce that
-    choice (photo_2 rejected: its third extent 0.304 is only 0.071 from
-    photo.jpg's 0.375; photo_4/photo_5 rejected as flat). A gallery with more
-    genuinely orthogonal views fuses more; without camera poses, forcing
-    near-duplicate angles into opposite slots is what distorts the blend."""
+    smears the rotor and flattens the body, and the criteria above reproduce
+    that choice. The second view is taken unconditionally because the decoded
+    extent signature describes the OBJECT, not the view: on the shoe set
+    (job 20261224-154236-1b70ab) all six views decode to near-identical
+    extents, so a separation gate would have wrongly collapsed a 6-photo job
+    to a single view. Without camera poses that is the safe reading: fuse two,
+    add more only when they are clearly distinct."""
     chosen = []
     for row in ranked:
         if len(chosen) >= MULTIVIEW_MAX_VIEWS:
             break
         ext = row[3]
         if ext[2] < _FLAT_EXTENT_MIN:
+            continue
+        if len(chosen) < 2:
+            chosen.append(row)
             continue
         if all(sum((a - b) ** 2 for a, b in zip(ext, c[3])) ** 0.5
                >= _MV_EXTENT_DIFF_MIN
