@@ -1,33 +1,23 @@
 #!/usr/bin/env python3
 """Photo-set preprocessing stage for the TRELLIS.2 photo->model worker.
 
-Turns a phone gallery into a scan-like coherent set BEFORE generation. Called
-by trellis_photo_worker.process_job once per job, before any view is scored or
-fused. Three ordered steps, each independently failable: a failing step leaves
-that photo at the previous step's result and records WHY in the returned
-report, which the worker stores in status.json.
+Turns a raw phone gallery into a scan-like coherent set BEFORE generation;
+called by trellis_photo_worker.process_job, before any view is scored or
+fused. Three ordered, independently failable steps (a failing step leaves the
+photo at the previous step and records WHY in the report -> status.json):
 
-1. cutout — foreground -> RGBA with a clean alpha. Primary birefnet-general
-   (BiRefNet, MIT; Peng et al., CAAI AIR 2024), fallback bria-rmbg / isnet /
-   u2net. Measured on the 5 LEGO-helicopter photos: birefnet-general and
-   bria-rmbg (RMBG-2.0) masks differ by <=0.12% of the frame; birefnet wins
-   on licence (MIT vs CC BY-NC, a commercial-product constraint) and edges.
-2. specular — reduce specular highlights (glossy plastic, canopy) on the
-   object only, with StableDelight (Stable-X, Apache-2.0), the maintained
-   one-step diffusion model for exactly this task. Its deps pin an old
-   diffusers, so it runs in ITS OWN venv and is driven as ONE subprocess for
-   the whole set; the TRELLIS venv stays untouched. Its output is applied
-   CONDITIONALLY as a highlight blend (a full replacement damages thin /
-   semi-transparent parts — the LEGO tail rotor and canopy): a pixel the
-   model did not simply darken keeps the source. When the venv/checkpoint is
-   absent the step is SKIPPED with the reason; no in-house substitute.
-3. harmonize — one exposure/colour balance for the WHOLE set by matching
-   per-channel foreground statistics to the set reference (Reinhard et al.
-   2001). Centre/scale is already handled downstream (trellis_multiview
-   _preprocess_padded / the pipeline's own bbox-crop preprocess_image).
+1. cutout    — foreground -> clean RGBA. birefnet-general (BiRefNet, MIT;
+               Peng et al., CAAI AIR 2024), fallback bria-rmbg / isnet / u2net.
+2. specular  — specular-highlight reduction with StableDelight (Stable-X,
+               Apache-2.0) in its OWN venv, applied CONDITIONALLY as a
+               highlight blend so thin / semi-transparent parts are not
+               damaged. No venv -> SKIPPED with the reason.
+3. harmonize — one exposure/colour balance for the whole set (Reinhard et al.
+               2001). Centre/scale stays downstream (multiview pad / crop).
 
-Outputs land in <job>/preprocessed/: one <name>.png per photo plus sheet.png
-(original | cutout | final), visible in the UI (server /sheet and /prep).
+Full rationale, measurements and the per-step fallbacks live in
+.trae/rules/photo-to-3d.md and doc/FUNCTION_MATRIX.md. Outputs: <job>/
+preprocessed/<name>.png + sheet.png (original | cutout | final).
 """
 import os
 import subprocess
@@ -142,9 +132,14 @@ def _specular_set(cut, report, log):
     for n, im in cut.items():
         im.convert("RGB").save(os.path.join(idir, os.path.splitext(n)[0] + ".png"))
     try:
+        # Do NOT let the child inherit expandable_segments: it makes the
+        # primary-context reservation OOM on this unified-memory GB10 host.
+        env = {k: v for k, v in os.environ.items()
+               if k != "PYTORCH_CUDA_ALLOC_CONF"}
         r = subprocess.run([DELIGHT_PY, os.path.abspath(__file__),
                             "--delight-apply-batch", idir, odir],
-                           capture_output=True, text=True, timeout=DELIGHT_TIMEOUT)
+                           capture_output=True, text=True,
+                           timeout=DELIGHT_TIMEOUT, env=env)
         ok_run = r.returncode == 0
         tail = (r.stdout + r.stderr).strip().splitlines()
     except subprocess.TimeoutExpired:
@@ -160,9 +155,10 @@ def _specular_set(cut, report, log):
                 {"step": "specular", "photo": n,
                  "reason": "StableDelight: %s" % (tail[-1] if tail else "failed")[:200]})
     report["specular"] = ("applied" if ok_run else "failed") + \
-        " (blend T=%.0f, %d/%d)" % (SPECULAR_BLEND_T,
-                                    sum(1 for n in out if out[n] is not cut[n]),
-                                    len(cut))
+        " (blend T=%.0f, %d/%d)%s" % (
+            SPECULAR_BLEND_T,
+            sum(1 for n in out if out[n] is not cut[n]), len(cut),
+            "" if ok_run else ": " + (tail[-1] if tail else "failed"))
     shutil.rmtree(d, ignore_errors=True)
     log("specular: %s" % report["specular"])
     return out
