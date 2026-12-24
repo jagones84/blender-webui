@@ -173,6 +173,20 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _rss_gb():
+    """Resident set size in GB, for the per-stage memory-discipline log: each
+    stage must load only what it needs and unload before the next (see
+    .trae/rules/photo-to-3d.md, M5 memory invariant)."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1048576.0
+    except OSError:
+        pass
+    return 0.0
+
+
 def read_status(jdir):
     sp = os.path.join(jdir, "status.json")
     try:
@@ -549,6 +563,7 @@ def process_job(jdir):
     job["started_at"] = _now()
     write_status(jdir, job)
     log("job %s: processing" % jid)
+    log("job %s: RSS start %.1f GB" % (jid, _rss_gb()))
     t0 = time.time()
     try:
         photos = [n for n in (job.get("photos") or [])
@@ -574,6 +589,11 @@ def process_job(jdir):
                            "outputs": {}}
             log("job %s: preprocessing failed, using raw photos: %s"
                 % (jid, e))
+        # Memory discipline between stages: the preprocessing models must not
+        # stay resident while the TRELLIS pipeline runs.
+        log("job %s: RSS after preprocessing %.1f GB" % (jid, _rss_gb()))
+        prep.release()
+        log("job %s: RSS after release %.1f GB" % (jid, _rss_gb()))
 
         def view_img(name):
             """The preprocessed RGBA cutout when the stage produced one, else
@@ -645,6 +665,7 @@ def process_job(jdir):
         else:
             info = run_trellis(view_img(selected), glb_path)
         run_blender(glb_path, blend_path, render_path)
+        log("job %s: RSS with pipeline %.1f GB" % (jid, _rss_gb()))
         job.pop("error", None)
         job.update({
             "status": "done",

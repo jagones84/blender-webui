@@ -212,6 +212,17 @@ def _sheet(entries, path):
     out.save(path)
 
 
+def release():
+    """Drop the foreground-model sessions so the preprocessing stage leaves
+    NO model resident during generation (memory discipline between stages:
+    each stage loads only what it needs and unloads before the next). Called
+    by the worker after preprocessing, before the TRELLIS pipeline loads."""
+    global _SESSIONS
+    _SESSIONS.clear()
+    import gc
+    gc.collect()
+
+
 def preprocess_job(jdir, names, log=print):
     """Run the 3-step stage over a job's photos. Returns the report dict (also
     stored in status.json["preprocess"]). A per-photo failure never raises:
@@ -269,6 +280,7 @@ def preprocess_job(jdir, names, log=print):
     report["count"] = len(report["outputs"])
     log("preprocessing: %d/%d photos, sheet=%s, skipped=%d"
         % (report["count"], len(names), report["sheet"], len(report["skipped"])))
+    release()  # nothing from this stage stays resident into generation
     return report
 
 
