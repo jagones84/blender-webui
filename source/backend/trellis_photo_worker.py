@@ -187,6 +187,58 @@ def _rss_gb():
     return 0.0
 
 
+def _pid_rss_gb(pid):
+    """Peak RSS (VmHWM) of another process in GB, for the per-stage log."""
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1048576.0
+    except OSError:
+        pass
+    return 0.0
+
+
+def _run_preprocess_stage(jdir, jid):
+    """Run the M5 preprocessing stage in a SUBPROCESS.
+
+    Memory discipline between stages (invariant): the stage loads rembg models
+    that onnxruntime does not hand back to the OS even after the Python objects
+    are dropped (measured in-process: RSS flat across release()), so it runs in
+    its own process and every byte is reclaimed when the child exits. The job
+    log shows the worker RSS before/after and the child's own peak, so the drop
+    is measurable, not assumed.
+    """
+    import subprocess
+    out = os.path.join(jdir, "preprocessed", "_report.json")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "trellis_preprocess.py")
+    log("job %s: RSS worker before preprocessing %.1f GB" % (jid, _rss_gb()))
+    try:
+        p = subprocess.Popen([sys.executable, script, "--stage", jdir, out],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+        peak = 0.0
+        while p.poll() is None:
+            peak = max(peak, _pid_rss_gb(p.pid))
+            time.sleep(0.5)
+        so, se = p.communicate()
+        rc = p.returncode
+    except Exception as e:
+        log("job %s: preprocessing subprocess failed to start: %s" % (jid, e))
+        rc, so, se, peak = -1, "", "", 0.0
+    log("job %s: preprocessing child peak RSS %.1f GB (reclaimed on exit)"
+        % (jid, peak))
+    log("job %s: RSS worker after preprocessing %.1f GB" % (jid, _rss_gb()))
+    if rc == 0 and os.path.isfile(out):
+        with open(out) as f:
+            return json.load(f)
+    tail = ((so + se).strip().splitlines()[-1:] or ["rc=%d" % rc])[0]
+    log("job %s: preprocessing failed: %s" % (jid, tail[:200]))
+    return {"enabled": True, "error": tail[:300], "outputs": {}}
+
+
 def read_status(jdir):
     sp = os.path.join(jdir, "status.json")
     try:
@@ -578,22 +630,9 @@ def process_job(jdir):
         glb_path = os.path.join(USER_SCENES, stem + ".glb")
         blend_path = os.path.join(USER_SCENES, stem + ".blend")
         render_path = os.path.join(jdir, "render.png")
-        # M5 preprocessing stage: turn the raw gallery into a coherent set
-        # (cutout -> specular reduction -> set harmonisation) BEFORE any view
-        # is scored/fused. Its report goes into status.json so a skipped step
-        # is never silent. A stage failure falls back to the raw photos.
-        try:
-            prep_report = prep.preprocess_job(jdir, photos, log=log)
-        except Exception as e:
-            prep_report = {"enabled": True, "error": str(e)[:300],
-                           "outputs": {}}
-            log("job %s: preprocessing failed, using raw photos: %s"
-                % (jid, e))
-        # Memory discipline between stages: the preprocessing models must not
-        # stay resident while the TRELLIS pipeline runs.
-        log("job %s: RSS after preprocessing %.1f GB" % (jid, _rss_gb()))
-        prep.release()
-        log("job %s: RSS after release %.1f GB" % (jid, _rss_gb()))
+        # M5 preprocessing stage (subprocess; see _run_preprocess_stage). Its
+        # report goes into status.json so a skipped step is never silent.
+        prep_report = _run_preprocess_stage(jdir, jid)
 
         def view_img(name):
             """The preprocessed RGBA cutout when the stage produced one, else

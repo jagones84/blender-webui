@@ -1,29 +1,19 @@
 #!/usr/bin/env python3
 """Photo-set preprocessing stage for the TRELLIS.2 photo->model worker.
 
-Turns a raw phone gallery into a scan-like coherent set BEFORE generation;
-called by trellis_photo_worker.process_job, before any view is scored or
-fused. Three ordered, independently failable steps (a failing step leaves the
-photo at the previous step and records WHY in the report -> status.json):
+Turns a raw phone gallery into a scan-like coherent set BEFORE generation:
+1. cutout    — clean RGBA (birefnet-general / BiRefNet MIT, fallbacks).
+2. specular  — Shen & Zheng 2009 highlight reduction (numpy/scipy, CPU).
+3. harmonize — one exposure/colour for the set (Reinhard et al. 2001).
 
-1. cutout    — foreground -> clean RGBA. birefnet-general (BiRefNet, MIT;
-               Peng et al., CAAI AIR 2024), fallback bria-rmbg / isnet / u2net.
-2. specular  — specular-highlight reduction on the object only by the Shen &
-               Zheng (2009) specular-free / intensity-ratio method, the
-               algorithm the SIHR toolbox implements (vitorsr/SIHR,
-               BSD-2-Clause, 'Shen2009'): pure numpy/scipy, CPU, deterministic,
-               zero VRAM. Chosen over a StableDelight diffusion step by a
-               measured A/B (see .trae/rules/photo-to-3d.md): equal-or-better
-               targeted correction, but no GPU, no venv/shim, and reproducible
-               (a diffusion step re-renders the whole surface and is not).
-               A photo with no significant highlight is left untouched.
-3. harmonize — one exposure/colour balance for the whole set (Reinhard et al.
-               2001). Centre/scale stays downstream (multiview pad / crop).
-
-Full rationale and measurements live in .trae/rules/photo-to-3d.md and
-doc/FUNCTION_MATRIX.md. Outputs: <job>/preprocessed/<name>.png + sheet.png
-(original | cutout | final).
+Memory discipline between stages (invariant): the worker runs this whole stage
+as a SUBPROCESS (`--stage JOB OUT`), so every model it loads is reclaimed when
+the child exits and nothing preprocessing-related is resident while TRELLIS
+generates. Outputs: <job>/preprocessed/<name>.png + sheet.png. Rationale, the
+model choices and the measured A/B live in .trae/rules/photo-to-3d.md and
+doc/FUNCTION_MATRIX.md.
 """
+import json
 import os
 import sys
 
@@ -285,4 +275,13 @@ def preprocess_job(jdir, names, log=print):
 
 
 if __name__ == "__main__":
-    sys.exit("trellis_preprocess is a library imported by trellis_photo_worker")
+    # --stage JOB_DIR REPORT_JSON : run the whole stage in this subprocess so
+    # its memory is reclaimed on exit (memory discipline between stages).
+    if len(sys.argv) == 4 and sys.argv[1] == "--stage":
+        with open(os.path.join(sys.argv[2], "status.json")) as f:
+            names = json.load(f).get("photos") or []
+        rep = preprocess_job(sys.argv[2], names)
+        with open(sys.argv[3], "w") as f:
+            json.dump(rep, f)
+        sys.exit(0)
+    sys.exit("usage: trellis_preprocess.py --stage JOB_DIR REPORT_JSON")
