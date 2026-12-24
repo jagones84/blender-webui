@@ -316,8 +316,10 @@ def create_photo_job_multi(name, photos):
 
     The first photo keeps the canonical photo<ext> name (per-job photo
     endpoint + UI preview); the rest are photo_2<ext>, photo_3<ext>, ...
-    The TRELLIS.2 worker (blender-webui-trellis.service) merges every view
-    into ONE model (multi-image conditioning fused during sampling)."""
+    The TRELLIS.2 worker (blender-webui-trellis.service) scores the views and
+    fuses the two most complementary ones into ONE model by per-view velocity
+    blending (trellis_multiview.py); it writes the chosen pair into
+    view_assignments so the UI can say which photos were used."""
     if not photos:
         return None, "no photos"
     if len(photos) > 8:

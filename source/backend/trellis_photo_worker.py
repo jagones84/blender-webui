@@ -4,22 +4,38 @@
 Runs under the TRELLIS.2 venv python (systemd user unit
 blender-webui-trellis.service). Polls data/photo_jobs for jobs with
 engine == "trellis2" and status "pending" — one GPU job at a time,
-oldest first. Every job reconstructs from ONE view: the released model is
-single-image, and its multi-image conditioning needs a consistent orbit of
-the same object, which a phone gallery is not — see _symmetry_score for the
-measurement behind that choice. A multi-photo job therefore reconstructs
-EACH uploaded view (bounded by WEBUI_TRELLIS_MAX_VIEWS) and keeps the one
-whose model comes out most bilaterally symmetric — a pose-free proxy for the
-view the model handled best, which is NOT the view with the largest
-foreground (that heuristic picked a foreshortened top-down shot and produced
-a warped model) — and records every view's score. The chosen view is then
-reconstructed at the full detail lever (WEBUI_TRELLIS_PIPELINE_TYPE, default
-1536_cascade) with the to_glb remesh off; the released 1024 cascade plus
-remesh=True merged thin features (rotor blades, landing gear) that the
-cutout preserved. It runs the official
-Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it to .blend +
-render.png with Blender headless (Cycles OptiX, trellis_render.py), then
-flips status.json to done with the scene names: the same contract the
+oldest first.
+
+A multi-photo job first scores each uploaded view (bounded by
+WEBUI_TRELLIS_MAX_VIEWS) by decoding it at the cheap scoring lever
+(WEBUI_TRELLIS_SCORE_PIPELINE_TYPE, default '512', ~35-65 s/view against
+~500 s at the old 1024_cascade) and keeping the candidate it
+reproduces most consistently — see _view_quality: a bilateral-symmetry
+distance plus a penalty for a flat (near-zero third extent) mesh. That is NOT
+the view with the largest foreground (that heuristic picked a foreshortened
+top-down shot and produced a warped model), and NOT pure symmetry either: a
+near-bird's-eye view decodes to a symmetric slab that wins min-symmetry while
+losing the object's whole height (job 20261224-101013-28af91 picked such a
+slab).
+
+The two best-scoring views are then fused into ONE reconstruction by per-view
+velocity blending (trellis_multiview.py), the multi-view technique
+ComfyUI-Trellis2 uses: every Euler step runs the model once per labelled
+canonical view and blends the per-voxel velocity by how directly each voxel
+faces that view's camera. Framing is the lever that keeps the blend
+coherent: the pipeline's own square crop sits flush on the subject bbox and
+ghosts the blend, so each view is cropped to the subject bbox with a margin
+(WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC) instead. Dumping the whole gallery into one
+image conditioning is what the OLD flow did and it emitted one ghost copy of
+the subject per view; a genuine per-view blend does not. When no second view
+is a genuinely different angle the job falls back to a single view at the full
+detail lever (WEBUI_TRELLIS_PIPELINE_TYPE, default 1536_cascade) with to_glb
+remesh off; the released 1024 cascade plus remesh=True merged thin features
+(rotor blades, landing gear) that the cutout preserved.
+
+It runs the official Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it
+to .blend + render.png with Blender headless (Cycles OptiX, trellis_render.py),
+then flips status.json to done with the scene names: the same contract the
 out-of-band Muse flow used (e.g. job 20261217-191209-bf9385). Jobs
 without engine == "trellis2" are NOT touched (they belong to the older
 out-of-band flow).
@@ -67,16 +83,75 @@ MAX_VIEWS = int(os.environ.get("WEBUI_TRELLIS_MAX_VIEWS", "6"))
 # cascade -> 7.25M verts / 14.8M faces; 1536 cascade -> 15.4M verts / 30.7M
 # faces with visibly correct blades, cockpit and gear.
 # The FINAL reconstruction (run_trellis) uses these; view scoring uses
-# SCORE_PIPELINE_TYPE so a multi-photo job does not pay the 1536 cost once per
-# view (measured 231 s/1024 view vs 989 s/1536 view). See
-# .trae/rules/photo-to-3d.md.
+# SCORE_PIPELINE_TYPE so a multi-photo job does not pay the full cost once per
+# view. Measured on GB10, one view: '512' 35-65 s, '1024' 152 s, '1024_cascade'
+# ~500 s, '1536_cascade' ~989 s. Scoring at '512' is ~10x cheaper than the old
+# '1024_cascade' scan and ranks the same views (LEGO helicopter, 5 photos:
+# photo.jpg q 0.00421 (ext3 0.375) best, photo_3 0.00841 (ext3 0.553) second —
+# the coherent pair — while the near-nadir photo_4/photo_5 decode to flat slabs
+# ext3 0.207/0.180 and are penalised). See .trae/rules/photo-to-3d.md.
 PIPELINE_TYPE = os.environ.get("WEBUI_TRELLIS_PIPELINE_TYPE", "1536_cascade")
 SCORE_PIPELINE_TYPE = os.environ.get(
-    "WEBUI_TRELLIS_SCORE_PIPELINE_TYPE", "1024_cascade")
+    "WEBUI_TRELLIS_SCORE_PIPELINE_TYPE", "512")
 STEPS = int(os.environ.get("WEBUI_TRELLIS_STEPS", "12"))
 REMESH = os.environ.get("WEBUI_TRELLIS_REMESH", "0") == "1"
 DECIMATION_TARGET = int(
     os.environ.get("WEBUI_TRELLIS_DECIMATION_TARGET", "1500000"))
+# View-selection guards. The chosen view is decoded from ONE image, so the
+# model must invent the unseen face. A near-bird's-eye photo of the object
+# lying flat leaves its height (the third principal extent) under-determined
+# and the mesh collapses to a slab that is *extremely* bilaterally symmetric,
+# so min-symmetry alone actively preferred it. Measured on job
+# 20261224-101013-28af91 (LEGO helicopter, 5 photos): the two top-down views
+# decoded to third-extent 0.177 / 0.197 (flattest) with the lowest symmetry
+# 0.00272 / 0.00737, and the old rule picked the 0.00272 slab; the clean side
+# and front views decoded to 0.376 / 0.546 (real 3D). Selecting on
+# symmetry + a penalty for a near-zero third extent picks the side view.
+_FLAT_EXTENT_MIN = float(os.environ.get("WEBUI_TRELLIS_FLAT_EXTENT_MIN", "0.30"))
+_FLAT_PENALTY = float(os.environ.get("WEBUI_TRELLIS_FLAT_PENALTY", "0.10"))
+# Genuine multi-view. A multi-photo job does NOT dump the gallery into one
+# image conditioning (that emits one ghost copy of the subject per view).
+# Instead it reconstructs the two best-scoring clean views together with
+# per-view velocity blending (trellis_multiview.py), the technique
+# ComfyUI-Trellis2's MultiView nodes use: every Euler step runs the model once
+# per labelled canonical view and blends the per-voxel velocity by how directly
+# each voxel faces that view's camera. Framing matters: the pipeline's own
+# preprocess_image square-crops *exactly* on the subject alpha bbox, so the
+# subject touches every frame edge, and the per-voxel blend then ghosts (job
+# 20261224-101013-28af91, measured: tight crop 6.04M verts -> doubled/dropped
+# rotor). What makes the blend coherent is a MARGIN: crop to the subject bbox
+# expanded by MULTIVIEW_PAD_FRAC on every side and composite on black, so the
+# subject is centred but never flush against the edge. Measured on the LEGO
+# helicopter with a fixed seed: tight crop -> distorted rotor; pad 0.25 ->
+# decent; pad 0.50 -> clean model matching the source (rotor, tail boom,
+# canopy, skids). blend_temperature was NOT the cause (2.0 with the tight crop
+# still ghosted).
+#
+# The two views are assigned to the orthogonal slots 'front' + 'right'. What
+# the blend requires is that the two photos are roughly 90 deg apart and that
+# the assignment is geometrically consistent: swapping front<->right only
+# rotates the reconstructed object, it does not distort it. _MV_EXTENT_DIFF_MIN
+# rejects a second view that decoded to the same shape as the first (a
+# near-duplicate angle would break that 90 deg assumption), in which case the
+# job falls back to the single best view. Measured on the LEGO-helicopter set
+# (5 photos): 2-view 1024_cascade ~316 s against ~1930 s for the previous
+# 5-view scan + single 1536_cascade reconstruction.
+USE_MULTIVIEW = os.environ.get("WEBUI_TRELLIS_MULTIVIEW", "1") == "1"
+MULTIVIEW_PIPELINE_TYPE = os.environ.get(
+    "WEBUI_TRELLIS_MULTIVIEW_PIPELINE_TYPE", "1024_cascade")
+MULTIVIEW_BLEND_TEMPERATURE = float(
+    os.environ.get("WEBUI_TRELLIS_MULTIVIEW_BLEND_TEMPERATURE", "2.0"))
+MULTIVIEW_FRONT_AXIS = os.environ.get(
+    "WEBUI_TRELLIS_MULTIVIEW_FRONT_AXIS", "z")
+# Per-view framing for the blend (trellis_multiview._prep_conds). Measured:
+# the pipeline's own preprocess_image (tight bbox crop) ghosts the blend;
+# a margin on the subject bbox keeps it coherent. See the comment above.
+MULTIVIEW_PREPROCESS = os.environ.get(
+    "WEBUI_TRELLIS_MULTIVIEW_PREPROCESS", "1") == "1"
+MULTIVIEW_PAD_FRAC = float(
+    os.environ.get("WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC", "0.50"))
+_MV_EXTENT_DIFF_MIN = float(
+    os.environ.get("WEBUI_TRELLIS_MV_EXTENT_DIFF_MIN", "0.10"))
 
 
 def log(msg):
@@ -423,6 +498,41 @@ def _symmetry_score(vertices):
     return best, spike
 
 
+def _principal_extents(vertices):
+    """Sorted principal-axis extents of a decoded mesh, normalised so the
+    largest is 1.0. The third (smallest) value measures the mesh's 3D-ness:
+    a healthy reconstruction sits around 0.30-0.55, a flat slab decoded from
+    a near-bird's-eye input view collapses to ~0.18 (see the constants)."""
+    import numpy as np
+    v = vertices
+    if hasattr(v, "detach"):
+        v = v.detach().float().cpu().numpy()
+    v = np.asarray(v, dtype=np.float64)
+    if v.shape[0] > 200000:
+        rng = np.random.default_rng(0)
+        v = v[rng.choice(v.shape[0], 200000, replace=False)]
+    X = v - v.mean(axis=0)
+    cov = X.T @ X / len(X)
+    _, axes = np.linalg.eigh(cov)
+    P = X @ axes[:, ::-1]
+    ext = np.percentile(P, 99.5, axis=0) - np.percentile(P, 0.5, axis=0)
+    ext = np.sort(ext)[::-1]
+    return (ext / max(ext[0], 1e-9)).tolist()
+
+
+def _view_quality(sym, ext):
+    """Selection score for a decoded candidate view — lower is better.
+
+    Bilateral-symmetry distance (the metric the worker already used) plus a
+    penalty proportional to how far the third principal extent falls below
+    _FLAT_EXTENT_MIN. Without the penalty a flat slab wins on symmetry alone,
+    which is exactly the failure that produced job 20261224-101013-28af91:
+    a top-down photo (_e3 = 0.177, sym 0.00272) beat the clean side view
+    (_e3 = 0.376, sym 0.00369) and the rendered model was a warped pancake."""
+    flat = max(0.0, _FLAT_EXTENT_MIN - ext[2])
+    return sym + _FLAT_PENALTY * flat
+
+
 def _free_gpu():
     """Release a scored candidate mesh before decoding the next one."""
     import gc
@@ -467,34 +577,65 @@ def process_job(jdir):
         render_path = os.path.join(jdir, "render.png")
         selected = photos[0]
         view_scores = None
+        view_assignments = None
+        engine_detail = "single-view"
         if len(photos) >= 2:
             order = photos[:MAX_VIEWS]
             if len(photos) > MAX_VIEWS:
                 log("job %s: %d views, scoring first %d "
                     "(WEBUI_TRELLIS_MAX_VIEWS)" % (jid, len(photos), MAX_VIEWS))
             view_scores = []
-            best_mesh, best_name, best_sym = None, None, None
             for name in order:
                 mesh = _recon_mesh(_load_cutout(os.path.join(jdir, name)))
                 sym, spike = _symmetry_score(mesh.vertices)
-                view_scores.append([name, round(sym, 5), round(spike, 3)])
-                log("job %s: view %s symmetry %.5f spike %.3f"
-                    % (jid, name, sym, spike))
-                if best_mesh is None or sym < best_sym:
-                    del best_mesh  # drop the previous candidate
-                    best_mesh, best_name, best_sym = mesh, name, sym
-                else:
-                    del mesh
+                ext = _principal_extents(mesh.vertices)
+                quality = _view_quality(sym, ext)
+                view_scores.append([name, round(sym, 5), round(spike, 3),
+                                    round(ext[2], 4), round(quality, 5)])
+                log("job %s: view %s symmetry %.5f spike %.3f third_extent "
+                    "%.4f quality %.5f"
+                    % (jid, name, sym, spike, ext[2], quality))
+                del mesh
                 _free_gpu()
-            selected = best_name
-            log("job %s: %d views scored, using %s (symmetry %.5f)"
-                % (jid, len(order), selected, best_sym))
-            # The scored candidates were decoded at SCORE_PIPELINE_TYPE;
-            # reconstruct only the chosen view at the full detail lever.
-            del best_mesh
-            _free_gpu()
-            info = run_trellis(
-                _load_cutout(os.path.join(jdir, selected)), glb_path)
+            ranked = sorted(view_scores, key=lambda r: r[4])
+            selected = ranked[0][0]
+            log("job %s: %d views scored, best %s (quality %.5f)"
+                % (jid, len(order), selected, ranked[0][4]))
+            # Genuine multi-view: pair the best view with the next-best one
+            # whose decoded shape is genuinely a different angle (see
+            # _MV_EXTENT_DIFF_MIN), and blend the two instead of falling back
+            # to a single-image reconstruction.
+            second = None
+            if USE_MULTIVIEW:
+                for r in ranked[1:]:
+                    if abs(r[3] - ranked[0][3]) >= _MV_EXTENT_DIFF_MIN:
+                        second = r[0]
+                        break
+            if second is not None:
+                view_assignments = {"front": selected, "right": second}
+                log("job %s: multiview %s front=%s right=%s"
+                    % (jid, MULTIVIEW_PIPELINE_TYPE, selected, second))
+                import trellis_multiview as mv
+                imgs = {"front": _load_cutout(os.path.join(jdir, selected)),
+                        "right": _load_cutout(os.path.join(jdir, second))}
+                mesh = mv.reconstruct(
+                    get_pipeline(), imgs,
+                    pipeline_type=MULTIVIEW_PIPELINE_TYPE,
+                    front_axis=MULTIVIEW_FRONT_AXIS,
+                    blend_temperature=MULTIVIEW_BLEND_TEMPERATURE, steps=STEPS,
+                    preprocess=MULTIVIEW_PREPROCESS,
+                    pad_frac=MULTIVIEW_PAD_FRAC)
+                info = _export_mesh_glb(mesh, glb_path)
+                del mesh
+                _free_gpu()
+                engine_detail = "multiview-2views"
+            else:
+                if USE_MULTIVIEW:
+                    log("job %s: no second view far enough from %s (extent "
+                        "delta < %.2f), single-view"
+                        % (jid, selected, _MV_EXTENT_DIFF_MIN))
+                info = run_trellis(
+                    _load_cutout(os.path.join(jdir, selected)), glb_path)
         else:
             info = run_trellis(_load_cutout(os.path.join(jdir, selected)),
                                glb_path)
@@ -508,6 +649,8 @@ def process_job(jdir):
             "source_photo": selected,
             "source_photos": photos,
             "view_scores": view_scores,
+            "view_assignments": view_assignments,
+            "engine_detail": engine_detail,
             "model": MODEL_ID,
             "mesh": info,
             "elapsed_sec": round(time.time() - t0, 1),
