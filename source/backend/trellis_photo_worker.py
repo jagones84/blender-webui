@@ -18,22 +18,27 @@ near-bird's-eye view decodes to a symmetric slab that wins min-symmetry while
 losing the object's whole height (job 20261224-101013-28af91 picked such a
 slab).
 
-The views that are genuinely different orientations (up to
-MULTIVIEW_MAX_VIEWS = four canonical slots, selected by _select_multiview_views)
-are then fused into ONE reconstruction by per-view
-velocity blending (trellis_multiview.py), the multi-view technique
-ComfyUI-Trellis2 uses: every Euler step runs the model once per labelled
-canonical view and blends the per-voxel velocity by how directly each voxel
-faces that view's camera. Framing is the lever that keeps the blend
-coherent: the pipeline's own square crop sits flush on the subject bbox and
-ghosts the blend, so each view is cropped to the subject bbox with a margin
-(WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC) instead. Dumping the whole gallery into one
-image conditioning is what the OLD flow did and it emitted one ghost copy of
-the subject per view; a genuine per-view blend does not. When no second view
-is a genuinely different angle the job falls back to a single view at the full
-detail lever (WEBUI_TRELLIS_PIPELINE_TYPE, default 1536_cascade) with to_glb
-remesh off; the released 1024 cascade plus remesh=True merged thin features
-(rotor blades, landing gear) that the cutout preserved.
+The SINGLE best view (ranked[0]) is the PRIMARY mode and the default: the best
+model of the LEGO helicopter came from ONE photo (the profile), and the fused
+multi-view model is the exception that worked, not the rule (operator verdict,
+2026-12-25). Fusion is therefore opt-in, never the silent default: the two best
+views are fused by per-view velocity blending (trellis_multiview.py) ONLY when
+a second, genuinely different view passes the EXISTING gates (flat extent and
+pose-free separation, see _select_multiview_views) — and at most TWO views are
+fused. Framing is the lever that keeps the blend coherent: the pipeline's own
+square crop sits flush on the subject bbox and ghosts the blend, so each view is
+cropped to the subject bbox with a margin (WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC)
+instead. A genuine per-view blend does not ghost; the OLD flow dumped the whole
+gallery into one image conditioning and emitted one ghost copy of the subject
+per view.
+
+Every uploaded photo is accounted for in job.view_accounting: USED (primary or
+fusion) or DISCARDED with a named reason and the measured value against the
+threshold (invariant: photos_sent == used + discarded, always). No silent
+discard. The single view runs at the full detail lever
+(WEBUI_TRELLIS_PIPELINE_TYPE, default 1536_cascade) with to_glb remesh off; the
+released 1024 cascade plus remesh=True merged thin features (rotor blades,
+landing gear) that the cutout preserved.
 
 It runs the official Trellis2ImageTo3DPipeline, exports a PBR GLB, converts it
 to .blend + render.png with Blender headless (Cycles OptiX, trellis_render.py),
@@ -157,9 +162,11 @@ MULTIVIEW_PREPROCESS = os.environ.get(
     "WEBUI_TRELLIS_MULTIVIEW_PREPROCESS", "1") == "1"
 MULTIVIEW_PAD_FRAC = float(
     os.environ.get("WEBUI_TRELLIS_MULTIVIEW_PAD_FRAC", "0.50"))
-# How many views the blend may fuse (the module has four canonical slots).
+# How many views the blend may fuse. Capped at TWO: single view is the primary
+# mode and fusion is the opt-in exception (mandate 2026-12-25), so only the best
+# pair is ever fused.
 MULTIVIEW_MAX_VIEWS = int(
-    os.environ.get("WEBUI_TRELLIS_MULTIVIEW_MAX_VIEWS", "4"))
+    os.environ.get("WEBUI_TRELLIS_MULTIVIEW_MAX_VIEWS", "2"))
 _MV_EXTENT_DIFF_MIN = float(
     os.environ.get("WEBUI_TRELLIS_MV_EXTENT_DIFF_MIN", "0.10"))
 
@@ -552,47 +559,81 @@ _ASSIGN_SLOTS = ("front", "right", "back", "left")
 
 
 def _select_multiview_views(ranked):
-    """Pick the views to fuse, from the quality-ranked scan.
+    """Decide the views to fuse, from the quality-ranked scan.
 
-    General (no per-object tuning): take the best-quality view, then always a
-    second view (so a multi-photo job is genuinely multi-view, not
-    single-image), then greedily add more genuinely-different orientations up
-    to MULTIVIEW_MAX_VIEWS. A candidate is skipped when its third principal
-    extent (how 3D the decoded mesh is) is below _FLAT_EXTENT_MIN, so a
-    near-nadir shot that decoded to a flat slab is never fused as if it were
-    a side view. For the third and later views a candidate must also differ
-    from every view already chosen in BOTH the third extent and the sorted
-    principal-extent vector by at least _MV_EXTENT_DIFF_MIN — a pose-free
-    proxy for "a different azimuth". Returns [] when fewer than two views are
-    usable, so the caller falls back to a single view.
+    Single view is the PRIMARY mode: the caller always reconstructs ranked[0]
+    on its own. Fusion is opt-in and fires ONLY when a second, genuinely
+    different view passes the EXISTING gates — flat extent on the candidate
+    (_FLAT_EXTENT_MIN) and pose-free separation from the primary
+    (_MV_EXTENT_DIFF_MIN, the same threshold already used for the third+ views).
+    At most TWO views are fused. Returns (chosen, rejects): chosen is [primary]
+    or [primary, second]; rejects[name] = (measured, reason) for every ranked
+    view that is NOT fused, so the caller can build the accounting
+    (photos_sent == used + discarded, no silent discard).
 
-    Measured on the LEGO-helicopter set (5 photos, renders in
-    ~/trae-briefs/evidence/photo3d-compare/nv{2,3,4}_*.png): the 2-view blend
-    (photo.jpg + photo_3) is the cleanest; adding the 3/4 shot photo_2 as a
-    third view and the two near-nadir shots photo_4/photo_5 as back/left
-    smears the rotor and flattens the body, and the criteria above reproduce
-    that choice. The second view is taken unconditionally because the decoded
-    extent signature describes the OBJECT, not the view: on the shoe set
-    (job 20261224-154236-1b70ab) all six views decode to near-identical
-    extents, so a separation gate would have wrongly collapsed a 6-photo job
-    to a single view. Without camera poses that is the safe reading: fuse two,
-    add more only when they are clearly distinct."""
-    chosen = []
-    for row in ranked:
-        if len(chosen) >= MULTIVIEW_MAX_VIEWS:
-            break
-        ext = row[3]
+    Measured on the LEGO-helicopter set (5 photos): the 2-view blend
+    (photo.jpg + photo_3, third extents 0.375 vs 0.553, separation 0.18 >= 0.10)
+    is the coherent pair, while the near-nadir photo_4/photo_5 (third extent
+    0.207/0.180 < 0.30) are rejected on the flat gate and photo_2 on the
+    separation gate (renders in ~/trae-briefs/evidence/photo3d-compare/)."""
+    primary = ranked[0]
+    p_ext = primary[3]
+    chosen = [primary]
+    rejects = {}
+    for row in ranked[1:]:
+        name, ext = row[0], row[3]
         if ext[2] < _FLAT_EXTENT_MIN:
+            rejects[name] = ("flat extent %.3f < %.2f"
+                             % (ext[2], _FLAT_EXTENT_MIN), "flat extent")
             continue
-        if len(chosen) < 2:
-            chosen.append(row)
+        sep = min(sum((a - b) ** 2 for a, b in zip(ext, p_ext)) ** 0.5,
+                  abs(ext[2] - p_ext[2]))
+        if sep < _MV_EXTENT_DIFF_MIN:
+            rejects[name] = ("separation extent %.3f < %.2f"
+                             % (sep, _MV_EXTENT_DIFF_MIN), "separation extent")
             continue
-        if all(sum((a - b) ** 2 for a, b in zip(ext, c[3])) ** 0.5
-               >= _MV_EXTENT_DIFF_MIN
-               and abs(ext[2] - c[3][2]) >= _MV_EXTENT_DIFF_MIN
-               for c in chosen):
-            chosen.append(row)
-    return chosen if len(chosen) >= 2 else []
+        if len(chosen) >= 2:
+            rejects[name] = (None, "fusion capped at %d views "
+                             "(single-view is the default)" % MULTIVIEW_MAX_VIEWS)
+            continue
+        chosen.append(row)
+    return chosen, rejects
+
+
+def _account_photos(submitted, readable, used, rejects, max_views):
+    """Per-photo accounting for one job: every SUBMITTED photo is either USED
+    (primary or fusion) or DISCARDED with a named reason and — where a gate
+    applies — the measured value against its threshold.
+
+    Invariant (mandate 2026-12-25): used + discarded == submitted, ALWAYS; a
+    silent discard invalidates the job. `readable` is the subset whose file
+    exists (a submitted photo with no readable file is a declared discard, not
+    a drop). `rejects` maps a ranked photo name to (measured, reason); a photo
+    never scored (beyond WEBUI_TRELLIS_MAX_VIEWS) is discarded with the cap as
+    its reason. `used` is the ordered list of fused/kept photos (the first is
+    the primary)."""
+    used_roles = {name: ("primary" if i == 0 else "fusion")
+                  for i, name in enumerate(used)}
+    readable = set(readable)
+    rows = []
+    for name in submitted:
+        if name in used_roles:
+            rows.append({"photo": name, "status": "used",
+                         "role": used_roles[name], "measured": None,
+                         "reason": None})
+        elif name not in readable:
+            rows.append({"photo": name, "status": "discarded", "role": None,
+                         "measured": None, "reason": "file not readable"})
+        elif name in rejects:
+            measured, reason = rejects[name]
+            rows.append({"photo": name, "status": "discarded", "role": None,
+                         "measured": measured, "reason": reason})
+        else:
+            rows.append({"photo": name, "status": "discarded", "role": None,
+                         "measured": None,
+                         "reason": "not scored (beyond "
+                                   "WEBUI_TRELLIS_MAX_VIEWS=%d)" % max_views})
+    return rows
 
 
 def run_blender(glb_path, blend_path, render_path):
@@ -618,12 +659,15 @@ def process_job(jdir):
     log("job %s: RSS start %.1f GB" % (jid, _rss_gb()))
     t0 = time.time()
     try:
-        photos = [n for n in (job.get("photos") or [])
-                  if n and os.path.isfile(os.path.join(jdir, n))]
-        if not photos:
+        # Every SUBMITTED photo is accounted for: a missing file is itself a
+        # declared discard, never a silent drop (invariant, mandate 2026-12-25).
+        submitted = [n for n in (job.get("photos") or []) if n]
+        if not submitted:
             single = job.get("photo")
-            if single and os.path.isfile(os.path.join(jdir, single)):
-                photos = [single]
+            if single:
+                submitted = [single]
+        photos = [n for n in submitted
+                  if os.path.isfile(os.path.join(jdir, n))]
         if not photos:
             raise RuntimeError("no readable photo in job dir")
         stem = "trellis_foto_" + jid
@@ -646,7 +690,9 @@ def process_job(jdir):
         selected = photos[0]
         view_scores = None
         view_assignments = None
+        views_used = [selected]
         engine_detail = "single-view"
+        rejects = {}
         if len(photos) >= 2:
             order = photos[:MAX_VIEWS]
             if len(photos) > MAX_VIEWS:
@@ -671,15 +717,22 @@ def process_job(jdir):
             selected = ranked[0][0]
             log("job %s: %d views scored, best %s (quality %.5f)"
                 % (jid, len(order), selected, ranked[0][4]))
-            # Genuine multi-view: fuse every view that is a genuinely different
-            # orientation (see _select_multiview_views), up to
-            # MULTIVIEW_MAX_VIEWS, instead of dumping the gallery into one
-            # image conditioning (which ghosted) or using a single view.
-            slots = _select_multiview_views(ranked) if USE_MULTIVIEW else []
-            if slots:
+            # Single view is the PRIMARY mode. Fusion is opt-in: it fires ONLY
+            # when a second, genuinely different view passes the existing gates
+            # (see _select_multiview_views); at most two views are fused.
+            if USE_MULTIVIEW:
+                chosen, rejects = _select_multiview_views(ranked)
+            else:
+                chosen = [ranked[0]]
+                rejects = {r[0]: (None, "multiview disabled "
+                                  "(WEBUI_TRELLIS_MULTIVIEW=0)")
+                           for r in ranked[1:]}
+            if len(chosen) >= 2:
                 view_assignments = {_ASSIGN_SLOTS[i]: row[0]
-                                    for i, row in enumerate(slots)}
-                log("job %s: multiview %s slots=%s"
+                                    for i, row in enumerate(chosen)}
+                views_used = [row[0] for row in chosen]
+                engine_detail = "multiview"
+                log("job %s: multiview %s views=%s"
                     % (jid, MULTIVIEW_PIPELINE_TYPE, view_assignments))
                 import trellis_multiview as mv
                 imgs = {s: view_img(n)
@@ -694,15 +747,23 @@ def process_job(jdir):
                 info = _export_mesh_glb(mesh, glb_path)
                 del mesh
                 _free_gpu()
-                engine_detail = "multiview-%dviews" % len(slots)
             else:
-                if USE_MULTIVIEW:
-                    log("job %s: no second view far enough from %s "
-                        "(extent separation < %.2f), single-view"
-                        % (jid, selected, _MV_EXTENT_DIFF_MIN))
+                log("job %s: single-view %s (no second view passed the gates)"
+                    % (jid, selected))
                 info = run_trellis(view_img(selected), glb_path)
         else:
             info = run_trellis(view_img(selected), glb_path)
+        # No silent discard: every submitted photo is USED or DISCARDED with a
+        # named reason and the measured value against its threshold.
+        view_accounting = _account_photos(submitted, photos, views_used,
+                                          rejects, MAX_VIEWS)
+        n_used = sum(1 for r in view_accounting if r["status"] == "used")
+        if len(view_accounting) != len(submitted):
+            raise RuntimeError(
+                "accounting invariant broken: %d accounted vs %d submitted"
+                % (len(view_accounting), len(submitted)))
+        log("job %s: accounting sent=%d used=%d discarded=%d"
+            % (jid, len(submitted), n_used, len(view_accounting) - n_used))
         run_blender(glb_path, blend_path, render_path)
         log("job %s: RSS with pipeline %.1f GB" % (jid, _rss_gb()))
         job.pop("error", None)
@@ -712,17 +773,21 @@ def process_job(jdir):
             "blend": "user/" + stem + ".blend",
             "render": "data/photo_jobs/%s/render.png" % jid,
             "source_photo": selected,
-            "source_photos": photos,
+            "source_photos": submitted,
+            "views_used": views_used,
             "view_scores": view_scores,
             "view_assignments": view_assignments,
+            "view_accounting": view_accounting,
+            "accounting_counts": {"sent": len(submitted), "used": n_used,
+                                  "discarded": len(view_accounting) - n_used},
             "engine_detail": engine_detail,
             "preprocess": prep_report,
             "model": MODEL_ID,
             "mesh": info,
             "elapsed_sec": round(time.time() - t0, 1),
             "finished_at": _now()})
-        log("job %s: done in %.1fs (%d photo(s))" % (
-            jid, time.time() - t0, len(photos)))
+        log("job %s: done in %.1fs (%d photo(s), %s)" % (
+            jid, time.time() - t0, len(photos), engine_detail))
     except Exception as e:
         job.update({
             "status": "failed",

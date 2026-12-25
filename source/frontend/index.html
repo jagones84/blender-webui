@@ -2295,15 +2295,20 @@ async function refreshPhotoJobs(){
       const d=document.createElement("div"); d.className="jobrow";
       d.textContent=(job.name||job.id)+" \u2014 "+job.status+
         (job.photo_count>1?(" \u00b7 "+job.photo_count+" foto"):"")+
-        /* Onestà su cosa ha usato il motore: il worker multi-vista fonde le
-           foto che sono orientamenti diversi (job.view_assignments: fino a 4
-           slot front/right/back/left) in un solo modello; un job a vista
-           singola scrive job.source_photo. La riga dice quali foto sono
-           entrate nel modello, così l'operatore sa da dove viene. */
-        (job.status==="done"&&job.view_assignments
-          ?(" \u00b7 viste: "+Object.values(job.view_assignments).join("+"))
-          :(job.status==="done"&&job.source_photo
-            ?(" \u00b7 vista: "+job.source_photo):""))+
+        /* Onestà su cosa ha usato il motore: il modo PRINCIPALE è la vista
+           singola migliore (2026-12-25); la fusione multi-vista è l'eccezione
+           opt-in che scatta solo se una seconda vista supera i gate. engine_detail
+           dice quale modo è stato usato e nomina le viste; accounting_counts
+           dice inviate = usate + scartate. */
+        (job.status==="done"
+          ?((job.engine_detail==="multiview"&&(job.views_used||[]).length
+              ?(" \u00b7 multiview: "+job.views_used.join(" + "))
+              :(job.source_photo?(" \u00b7 vista singola: "+job.source_photo):""))
+            +(job.accounting_counts
+              ?(" \u00b7 "+job.accounting_counts.used+" usate, "
+                +job.accounting_counts.discarded+" scartate di "
+                +job.accounting_counts.sent):""))
+          :"")+
         (job.scene?(" \u00b7 scena: "+job.scene):"");
       /* Ogni job fallito deve dire PERCHE': la riga mostra il motivo
          registrato dal worker in job.error (status.json), non solo
@@ -2362,19 +2367,42 @@ async function refreshPhotoJobs(){
          momento, John vede da quali foto è nato il modello senza cercare le
          cartelle su disco. */
       const outs=(job.preprocess&&job.preprocess.outputs)||{};
+      /* Accounting (mandate 2026-12-25): per OGNI foto inviata la vista job
+         dice USATA (vista principale / vista di fusione) oppure SCARTATA con
+         motivo e misura vs soglia. Invariante: inviate = usate + scartate, mai
+         uno scarto silenzioso. */
+      const accmap={}; (job.view_accounting||[]).forEach(a=>{accmap[a.photo]=a;});
       const strip=document.createElement("div");
-      strip.style.cssText="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px";
+      strip.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px";
       (job.photos||[]).forEach(p=>{
         const cell=document.createElement("div");
-        cell.style.cssText="display:flex;gap:2px";
+        cell.style.cssText="display:flex;flex-direction:column;gap:2px;align-items:center";
+        const row=document.createElement("div");
+        row.style.cssText="display:flex;gap:2px";
         const mk=(src,t,col)=>{ const im=document.createElement("img");
           im.src=src; im.title=t; im.onclick=()=>showImg(src);
           im.style.cssText="width:46px;height:46px;object-fit:cover;border:1px solid "+col+";border-radius:3px;cursor:pointer";
           return im; };
-        cell.append(mk("/api/photo_jobs/"+job.id+"/src/"+encodeURIComponent(p),
+        row.append(mk("/api/photo_jobs/"+job.id+"/src/"+encodeURIComponent(p),
                        "Sorgente: "+p,"#555"));
-        if(outs[p]) cell.append(mk("/api/photo_jobs/"+job.id+"/prep/"+encodeURIComponent(outs[p].split("/").pop()),
+        if(outs[p]) row.append(mk("/api/photo_jobs/"+job.id+"/prep/"+encodeURIComponent(outs[p].split("/").pop()),
                        "Preprocessata: "+p,"#2f8f6f"));
+        cell.append(row);
+        const a=accmap[p];
+        if(a){
+          const lab=document.createElement("div");
+          const detail=[a.measured,a.reason].filter(Boolean).join(" ");
+          if(a.status==="used"){
+            lab.style.cssText="font-size:10px;max-width:100px;text-align:center;line-height:1.15;color:#2f8f6f";
+            lab.textContent="USATA \u00b7 "+(a.role==="fusion"?"vista di fusione":"vista principale");
+            lab.title=p+" \u2014 usata ("+(a.role==="fusion"?"vista di fusione":"vista principale")+")";
+          }else{
+            lab.style.cssText="font-size:10px;max-width:100px;text-align:center;line-height:1.15;color:#e08a8a";
+            lab.textContent="SCARTATA \u00b7 "+detail;
+            lab.title=p+" \u2014 scartata: "+detail;
+          }
+          cell.append(lab);
+        }
         strip.append(cell);
       });
       if(strip.children.length) d.append(strip);

@@ -170,7 +170,7 @@ class LayoutTest(unittest.TestCase):
         # the former placeholders are wired to real handlers, not disabled
         for wired in ('{t:"Render animazione",k:"Ctrl+F12",run:doRenderAnimation}',
                       '{t:"Render audio",run:renderAudio}',
-                      '{t:"Vista animazione",k:"Ctrl+F11",run:animPlay}',
+                      '{t:"Vista animazione",k:"Ctrl+F11",run:animToggle}',
                       '{t:"Blocca interfaccia",toggle:()=>lockInterface,run:toggleLockInterface}',
                       '{t:"Blocca modalit\\u00e0 oggetto",toggle:()=>lockObjectModes,run:toggleLockObjectModes}',
                       '{t:"Recupera\\u2026",sub:recoverItems},'):
@@ -262,6 +262,53 @@ class LayoutTest(unittest.TestCase):
         # gizmo scale persistence is clamped to sane finite values
         # (plane-handle drags can otherwise persist scale like -1.35e10)
         self.assertIn('clampScale', html)
+
+
+class PhotoViewAccountingContractTest(unittest.TestCase):
+    """Mandate 2026-12-25: single view is the PRIMARY mode and every submitted
+    photo is accounted for (photos_sent == used + discarded, no silent
+    discard). Pure-function contract, no backend needed."""
+
+    @staticmethod
+    def _worker():
+        import sys as _sys
+        path = os.path.join(ROOT, "source", "backend")
+        if path not in _sys.path:
+            _sys.path.insert(0, path)
+        try:
+            import trellis_photo_worker as w
+        except Exception as e:  # optional deps (numpy/PIL) missing
+            raise unittest.SkipTest("worker not importable: %s" % e)
+        return w
+
+    def test_single_view_is_default_and_fusion_is_gated(self):
+        w = self._worker()
+        # best view + a flat near-nadir view (third extent < 0.30): no fusion;
+        # the flat candidate is discarded with its measured value vs threshold.
+        ranked = [["photo.png", 0.004, 1.0, [0.5, 0.4, 0.375], 0.004],
+                  ["photo_4.png", 0.003, 1.0, [1.0, 0.5, 0.196], 0.030]]
+        chosen, rejects = w._select_multiview_views(ranked)
+        self.assertEqual([r[0] for r in chosen], ["photo.png"])
+        self.assertEqual(rejects["photo_4.png"][1], "flat extent")
+        self.assertIn("flat extent 0.196 < 0.30", rejects["photo_4.png"][0])
+        # two genuinely different clean views fuse, and at most two.
+        ranked2 = [["photo.png", 0.004, 1.0, [0.5, 0.4, 0.375], 0.004],
+                   ["photo_3.png", 0.008, 1.0, [0.6, 0.5, 0.553], 0.008],
+                   ["photo_2.png", 0.010, 1.0, [0.7, 0.6, 0.5], 0.020]]
+        chosen2, _ = w._select_multiview_views(ranked2)
+        self.assertEqual([r[0] for r in chosen2], ["photo.png", "photo_3.png"])
+
+    def test_accounting_invariant_holds(self):
+        w = self._worker()
+        submitted = ["a.png", "b.png", "c.png"]
+        acc = w._account_photos(
+            submitted, ["a.png"], ["a.png"],
+            {"c.png": ("flat extent 0.1 < 0.3", "flat extent")}, 6)
+        self.assertEqual(len(acc), len(submitted))  # nothing silently dropped
+        used = [r for r in acc if r["status"] == "used"]
+        disc = [r for r in acc if r["status"] == "discarded"]
+        self.assertEqual(len(used) + len(disc), len(submitted))
+        self.assertEqual(acc[1]["reason"], "file not readable")
 
 
 @unittest.skipUnless(backend_up(), "no live backend on %s" % BASE)
