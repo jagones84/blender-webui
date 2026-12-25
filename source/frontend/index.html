@@ -184,6 +184,7 @@ if("serviceWorker" in navigator){
   #photojobs .empty{color:var(--dim);font-size:12px;padding:3px 0}
   .jobrow{padding:3px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
   .jobrow .joberr{display:block;color:#e08a8a;white-space:pre-wrap;word-break:break-word;margin-top:2px}
+  .jobrow .jobnote{display:block;color:var(--dim);word-break:break-word;margin-top:2px}
   .jobrow .del{color:#e08a8a;border-color:#5a3a3a}
   .jobrow .del:hover{background:#43272a;color:#fff}
   #statuspill{position:absolute;left:10px;bottom:8px;z-index:10;background:var(--glass);
@@ -2281,6 +2282,10 @@ $("photosubmit").onclick=async()=>{
        griglia dalle foto conservate e svuota solo gli input file. */
     renderPhotoThumbs();
     refreshPhotoJobs();
+    /* Porta in vista la coda: senza, subito dopo il tap non cambia nulla a
+       schermo e l'invio sembra non essere avvenuto (l'operatore lo legge come
+       "non lo rifa'"). */
+    const jl=$("photojobs"); if(jl&&jl.scrollIntoView) jl.scrollIntoView({block:"nearest"});
   }catch(e){ setStatus("Errore invio foto: "+e.message,"err"); }
   finally{ setBusy(false); }
 };
@@ -2291,9 +2296,24 @@ async function refreshPhotoJobs(){
     const jobs=j.jobs||[];
     if(!jobs.length){ const e=document.createElement("div"); e.className="empty";
       e.textContent="Nessun job in coda."; box.append(e); return; }
-    jobs.slice(0,8).forEach(job=>{
+    /* Quanti job non finiti precedono questo (coda FIFO, il worker ne fa uno
+       alla volta): un 'pending' con 0 davanti e' in attesa del worker -- se il
+       worker e' fermo la coda non si muove e "Crea modellino" sembra non fare
+       niente (operatore 2026-12-25: "se riclicco su generate non lo rifa' se
+       gia' esiste"). Con N davanti e' semplicemente in fila. */
+    const ahead={}; { let n=0;
+      jobs.slice().sort((a,b)=>(a.created_at||"").localeCompare(b.created_at||""))
+        .forEach(x=>{ ahead[x.id]=n; if(x.status!=="done"&&x.status!=="failed") n++; }); }
+    jobs.slice(0,8).forEach(job=>{ try{
       const d=document.createElement("div"); d.className="jobrow";
-      d.textContent=(job.name||job.id)+" \u2014 "+job.status+
+      let statelabel=job.status;
+      if(job.status==="pending"){
+        const t=Date.parse(job.created_at||""); const ageMin=isNaN(t)?0:Math.max(0,Math.floor((Date.now()-t)/60000));
+        statelabel = ahead[job.id]>0 ? ("in coda \u00b7 "+ahead[job.id]+" job davanti")
+          : (ageMin>=2 ? ("in coda da "+ageMin+" min \u00b7 worker fermo?")
+                       : "in coda \u00b7 attesa del worker");
+      } else if(job.status==="processing") statelabel="in elaborazione";
+      d.textContent=(job.name||job.id)+" \u2014 "+statelabel+
         (job.photo_count>1?(" \u00b7 "+job.photo_count+" foto"):"")+
         /* Onestà su cosa ha usato il motore: il modo PRINCIPALE è la vista
            singola migliore (2026-12-25); la fusione multi-vista è l'eccezione
@@ -2337,11 +2357,21 @@ async function refreshPhotoJobs(){
         b.title="Preprocessing foto: originale | sfondo rimosso | set coerente";
         b.onclick=()=>showImg("/api/photo_jobs/"+job.id+"/sheet"); d.append(b); }
       if(job.preprocess&&(job.preprocess.skipped||[]).length){
-        const sp=document.createElement("span"); sp.className="joberr";
-        const s=job.preprocess.skipped[0];
-        sp.textContent="preproc: "+s.step+" saltato";
-        sp.title=job.preprocess.skipped.map(x=>x.photo+": "+x.reason).join("\n");
-        d.append(sp); }
+        const skips=job.preprocess.skipped||[];
+        /* Un passo 'cutout' saltato e' un problema vero (la foto non e' stata
+           scontornata): resta rosso. Uno 'specular' saltato e' il caso normale
+           (nessun riflesso da correggere): nota neutra, non un errore
+           (operatore 2026-12-25: "ci sono foto saltate" -- leggeva "saltato"
+           come una foto persa). */
+        const cut=skips.filter(s=>s.step==="cutout");
+        const spec=skips.filter(s=>s.step!=="cutout");
+        if(cut.length){ const sp=document.createElement("span"); sp.className="joberr";
+          sp.textContent="preproc: cutout fallito su "+cut.map(x=>x.photo).join(", ");
+          sp.title=cut.map(x=>x.photo+": "+x.reason).join("\n"); d.append(sp); }
+        if(spec.length){ const sp=document.createElement("span"); sp.className="jobnote";
+          sp.textContent="preproc: speculare non necessario ("+spec.length+" foto)";
+          sp.title=spec.map(x=>x.photo+": "+x.reason).join("\n"); d.append(sp); }
+      }
       /* Il modello generato va APERTO con un tocco: prima la riga mostrava
          solo le immagini e l'operatore (2026-12-18) non trovava il risultato. */
       if(job.status==="done"&&(job.blend||job.scene)){ const b=document.createElement("button"); b.type="button";
@@ -2410,7 +2440,7 @@ async function refreshPhotoJobs(){
       });
       if(strip.children.length) d.append(strip);
       box.append(d);
-    });
+    }catch(err){ /* una riga rotta non deve svuotare tutta la lista */ } });
   }catch(e){ /* backend non pronto: riprova al prossimo giro */ }
 }
 setInterval(refreshPhotoJobs,8000); refreshPhotoJobs();
