@@ -2391,7 +2391,10 @@ async function refreshPhotoJobs(){
         const a=accmap[p];
         if(a){
           const lab=document.createElement("div");
-          const detail=[a.measured,a.reason].filter(Boolean).join(" ");
+          /* `measured` already names the gate and its number ("flat extent
+             0.189 < 0.30"); the short `reason` is the fallback for a discard
+             that carries no measurement (e.g. the 2-view fusion cap). */
+          const detail=a.measured||a.reason||"";
           if(a.status==="used"){
             lab.style.cssText="font-size:10px;max-width:100px;text-align:center;line-height:1.15;color:#2f8f6f";
             lab.textContent="USATA \u00b7 "+(a.role==="fusion"?"vista di fusione":"vista principale");
