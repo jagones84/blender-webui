@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -285,6 +286,35 @@ def list_photo_jobs():
                 jobs.append(job)
     jobs.sort(key=lambda j: j.get("created_at", ""), reverse=True)
     return jobs
+
+
+def stop_worker_if_current(jid):
+    """Stop the photo->model worker when the operator deletes the job it is
+    generating right now.
+
+    Removing the job folder alone left the worker (and the GPU) running to
+    completion: the worker only reads the queue, never the deletion. The
+    worker publishes the job it is on and its pid in photo_jobs/.current; if
+    that job is this one, SIGTERM it. systemd (Restart=always) brings the
+    worker back and it does NOT re-pick a deleted job. A delete of any OTHER
+    (queued or finished) job never touches the worker.
+    """
+    try:
+        with open(os.path.join(PHOTO_JOBS, ".current")) as f:
+            cur = json.load(f)
+    except (ValueError, OSError):
+        return
+    if not isinstance(cur, dict) or cur.get("job") != jid:
+        return
+    try:
+        pid = int(cur.get("pid") or 0)
+    except (TypeError, ValueError):
+        return
+    if pid > 0:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
 
 
 def create_photo_job(name, filename, data):
@@ -831,6 +861,9 @@ class Handler(BaseHTTPRequestHandler):
                         pass
             if os.path.isdir(jdir):
                 shutil.rmtree(jdir, ignore_errors=True)
+            # Stop the worker if it is generating THIS job: deleting the folder
+            # alone left the GPU running to completion (fix 2026-12-25).
+            stop_worker_if_current(jid)
             # Drop the deleted scenes from the recent list too: a dead entry
             # would sit in File > Recenti and fail to open.
             if removed:

@@ -67,6 +67,10 @@ ROOT = os.environ.get(
         os.path.abspath(__file__)))))
 DATA = os.path.join(ROOT, "data")
 PHOTO_JOBS = os.path.join(DATA, "photo_jobs")
+# Pointer to the job being generated right now ({"job": jid, "pid": pid}):
+# the web UI reads it on DELETE to stop THIS run's GPU work instead of letting
+# it burn to completion after the operator cancelled it (fix 2026-12-25).
+CURRENT_PTR = os.path.join(PHOTO_JOBS, ".current")
 USER_SCENES = os.path.join(DATA, "scenes")
 BLENDER = os.environ.get(
     "BLENDER_BIN",
@@ -205,6 +209,35 @@ def _pid_rss_gb(pid):
     except OSError:
         pass
     return 0.0
+
+
+class JobCancelled(Exception):
+    """The operator deleted the job while it was running: stop the GPU work."""
+
+
+def _mark_current(jid):
+    """Publish the job being generated + the worker pid, so the web UI can
+    stop this exact run when the operator cancels it."""
+    try:
+        with open(CURRENT_PTR, "w") as f:
+            json.dump({"job": jid, "pid": os.getpid()}, f)
+    except OSError:
+        pass
+
+
+def _clear_current():
+    try:
+        os.remove(CURRENT_PTR)
+    except OSError:
+        pass
+
+
+def _check_cancelled(jdir):
+    """A deleted job folder means the operator cancelled the generation from
+    the web UI: abort instead of burning the GPU to completion. Checked at
+    every stage boundary the worker controls (fix 2026-12-25)."""
+    if not os.path.isdir(jdir):
+        raise JobCancelled(os.path.basename(jdir))
 
 
 def _run_preprocess_stage(jdir, jid):
@@ -680,6 +713,7 @@ def process_job(jdir):
     job["status"] = "processing"
     job["started_at"] = _now()
     write_status(jdir, job)
+    _mark_current(jid)
     log("job %s: processing" % jid)
     log("job %s: RSS start %.1f GB" % (jid, _rss_gb()))
     t0 = time.time()
@@ -702,6 +736,7 @@ def process_job(jdir):
         # M5 preprocessing stage (subprocess; see _run_preprocess_stage). Its
         # report goes into status.json so a skipped step is never silent.
         prep_report = _run_preprocess_stage(jdir, jid)
+        _check_cancelled(jdir)
 
         def view_img(name):
             """The preprocessed RGBA cutout when the stage produced one, else
@@ -725,6 +760,7 @@ def process_job(jdir):
                     "(WEBUI_TRELLIS_MAX_VIEWS)" % (jid, len(photos), MAX_VIEWS))
             view_scores = []
             for name in order:
+                _check_cancelled(jdir)
                 mesh = _recon_mesh(view_img(name))
                 sym, spike = _symmetry_score(mesh.vertices)
                 ext = _principal_extents(mesh.vertices)
@@ -752,6 +788,7 @@ def process_job(jdir):
                 rejects = {r[0]: (None, "multiview disabled "
                                   "(WEBUI_TRELLIS_MULTIVIEW=0)")
                            for r in ranked[1:]}
+            _check_cancelled(jdir)
             if len(chosen) >= 2:
                 view_assignments = {_ASSIGN_SLOTS[i]: row[0]
                                     for i, row in enumerate(chosen)}
@@ -777,6 +814,7 @@ def process_job(jdir):
                     % (jid, selected))
                 info = run_trellis(view_img(selected), glb_path)
         else:
+            _check_cancelled(jdir)
             info = run_trellis(view_img(selected), glb_path)
         # No silent discard: every submitted photo is USED or DISCARDED with a
         # named reason and the measured value against its threshold.
@@ -789,6 +827,7 @@ def process_job(jdir):
                 % (len(view_accounting), len(submitted)))
         log("job %s: accounting sent=%d used=%d discarded=%d"
             % (jid, len(submitted), n_used, len(view_accounting) - n_used))
+        _check_cancelled(jdir)
         run_blender(glb_path, blend_path, render_path)
         log("job %s: RSS with pipeline %.1f GB" % (jid, _rss_gb()))
         job.pop("error", None)
@@ -813,6 +852,12 @@ def process_job(jdir):
             "finished_at": _now()})
         log("job %s: done in %.1fs (%d photo(s), %s)" % (
             jid, time.time() - t0, len(photos), engine_detail))
+    except JobCancelled:
+        # The operator deleted the job from the web UI: nothing to persist
+        # (the folder is gone) and the GPU work stops here instead of running
+        # to completion (fix 2026-12-25).
+        log("job %s: CANCELLED — job folder deleted, GPU work stopped" % jid)
+        return
     except Exception as e:
         job.update({
             "status": "failed",
@@ -821,6 +866,8 @@ def process_job(jdir):
             "finished_at": _now()})
         log("job %s: FAILED: %s" % (jid, e))
         traceback.print_exc()
+    finally:
+        _clear_current()
     write_status(jdir, job)
 
 
