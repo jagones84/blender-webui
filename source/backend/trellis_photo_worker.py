@@ -49,6 +49,7 @@ out-of-band flow).
 """
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -263,6 +264,30 @@ def write_status(jdir, job):
     with open(tmp, "w") as f:
         json.dump(job, f, indent=1)
     os.replace(tmp, sp)
+
+
+def scene_stem(job, jid):
+    """Scene/blend file stem for a finished job.
+
+    The operator names the model when submitting the photos: that name is the
+    scene name (sanitised to a filesystem-safe token). An unnamed job keeps the
+    legacy `trellis_foto_<jid>` stem. A name already used by another scene gets
+    a `-2`, `-3`, ... suffix so an earlier model is never overwritten.
+    """
+    raw = (job.get("name") or "").strip()
+    if not raw or raw == jid:
+        return "trellis_foto_" + jid
+    if raw.lower().endswith((".blend", ".glb")):
+        raw = raw.rsplit(".", 1)[0]
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")[:80]
+    if not safe:
+        return "trellis_foto_" + jid
+    cand, n = safe, 1
+    while (os.path.exists(os.path.join(USER_SCENES, cand + ".blend"))
+           or os.path.exists(os.path.join(USER_SCENES, cand + ".glb"))):
+        n += 1
+        cand = "%s-%d" % (safe, n)
+    return cand
 
 
 _PIPELINE = None
@@ -670,7 +695,7 @@ def process_job(jdir):
                   if os.path.isfile(os.path.join(jdir, n))]
         if not photos:
             raise RuntimeError("no readable photo in job dir")
-        stem = "trellis_foto_" + jid
+        stem = scene_stem(job, jid)
         glb_path = os.path.join(USER_SCENES, stem + ".glb")
         blend_path = os.path.join(USER_SCENES, stem + ".blend")
         render_path = os.path.join(jdir, "render.png")
