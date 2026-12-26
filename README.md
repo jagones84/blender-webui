@@ -73,7 +73,7 @@ Dettagli e motivi voce per voce nella matrice.
 
 ## Requisiti
 
-- Linux (sviluppato su DGX Spark, Ubuntu ARM64; ok anche x86_64).
+- Linux (sviluppato su DGX Spark, Ubuntu ARM64; ok anche x86_64) oppure **Windows x64** per la Web UI base (sezione 2c; servizi systemd e modalità Foto restano Linux/WSL2).
 - **Blender 5.x** installato localmente (binario `blender` headless-capace).
   Su ARM64 serve la build Linux ARM64 di Blender.
 - **Python 3** per il backend (solo stdlib per la Web UI base; componenti opzionali e test usano `requirements.txt`, vedi sotto).
@@ -151,6 +151,24 @@ I template dei servizi opzionali sono in `release/`:
 `__BLENDER_BIN__` con i percorsi reali della propria macchina. La config del
 bridge si copia da `config/mcp_bridge.example.yaml` in
 `~/.blender-webui/mcp_bridge.yaml` (fuori dal repo).
+
+### 2c. Windows
+
+La Web UI base gira anche su **Windows x64**: il backend è Python
+portabile e Blender esiste per Windows. Procedura:
+
+1. Installa **Python 3** (python.org) e **Blender 5.x** (installer o zip
+   portable da blender.org). Se Blender è in
+   `C:\Program Files\Blender Foundation\...` viene trovato da solo; con
+   lo zip portable imposta `BLENDER_BIN` sul percorso di `blender.exe`.
+2. Clona il repo; per i componenti opzionali crea il venv e installa i
+   requirements come sopra.
+3. Avvia con `scripts\start_windows.bat`. Apri http://127.0.0.1:8082.
+
+Limiti su Windows: niente systemd (servizio solo Linux); per l'accesso
+da telefono, Tailscale Serve funziona anche su Windows con lo stesso
+comando della sezione 3. La modalità **Foto** (TRELLIS.2) su Windows
+gira sotto **WSL2**: TRELLIS.2 non supporta Windows nativo a monte.
 
 ### 3. Esposizione HTTPS in tailnet (opzionale)
 

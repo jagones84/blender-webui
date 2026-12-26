@@ -30,8 +30,38 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
 ROOT = os.environ.get("WEBUI_ROOT", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-BLENDER = os.environ.get("BLENDER_BIN", os.path.expanduser(
-    "~/opt/blender-5.3.0-linux-arm64-preview-build-1/blender"))
+def _find_blender():
+    """BLENDER_BIN wins; then PATH; then the usual install locations
+    (~/opt/blender*/ on Linux, Program Files on Windows), newest first.
+    Falls back to the bare name so the first Blender call fails with a
+    clear 'not found' instead of a stale machine-specific path."""
+    env = os.environ.get("BLENDER_BIN")
+    if env:
+        return env
+    on_path = shutil.which("blender")
+    if on_path:
+        return on_path
+    candidates = []
+    if os.name == "nt":
+        for var in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(var, "")
+            root = os.path.join(base, "Blender Foundation") if base else ""
+            if root and os.path.isdir(root):
+                for entry in sorted(os.listdir(root), reverse=True):
+                    exe = os.path.join(root, entry, "blender.exe")
+                    if os.path.isfile(exe):
+                        candidates.append(exe)
+    else:
+        opt = os.path.expanduser("~/opt")
+        if os.path.isdir(opt):
+            for entry in sorted(os.listdir(opt), reverse=True):
+                exe = os.path.join(opt, entry, "blender")
+                if entry.startswith("blender") and os.path.isfile(exe):
+                    candidates.append(exe)
+    return candidates[0] if candidates else "blender"
+
+
+BLENDER = _find_blender()
 PORT = int(os.environ.get("WEBUI_PORT", "8082"))
 FRONTEND = os.path.join(ROOT, "source", "frontend")
 EXAMPLES = os.path.join(ROOT, "examples")
