@@ -1,10 +1,20 @@
 # Blender Web UI
 
 Una Web UI per **Blender headless**: un backend Python (solo stdlib) guida il
-vero Blender tramite `bpy` su una macchina Linux (pensata per **DGX Spark /
-Linux ARM64**, funziona anche su x86) e serve un frontend web con viewport
-3D **three.js** ottimizzato per l'uso da **telefono** (touch, layout stretto,
-PWA installabile).
+vero Blender tramite `bpy` — su **Linux** (macchina di riferimento: **DGX
+Spark / ARM64**, ok anche x86_64) o su **Windows x64** — e serve un frontend
+web con viewport 3D **three.js** ottimizzato per l'uso da **telefono**
+(touch, layout stretto, PWA installabile).
+
+## Piattaforme — stato verificato
+
+| | Linux / DGX | Windows x64 |
+|---|---|---|
+| Web UI base (scene, render) | ✅ provata | ✅ provata (clone + `start_windows.bat` + scena di esempio) |
+| Servizio permanente | ✅ systemd (sezione 1) | avvio manuale via `.bat` (niente systemd) |
+| Modalità Foto (TRELLIS.2) | ✅ servizio dedicato (sezione 2b) | solo sotto **WSL2** (TRELLIS.2 non supporta Windows nativo) |
+| Bridge MCP | ✅ servizio dedicato | non verificato |
+| Accesso da telefono (tailnet) | ✅ Tailscale Serve (sezione 3) | via app Tailscale, non verificato |
 
 Non è un clone dell'editor desktop: è un **viewer/editor remoto** — apri le
 scene `.blend`, naviga il modello, seleziona e trasforma oggetti, applica
@@ -165,10 +175,11 @@ portabile e Blender esiste per Windows. Procedura:
    requirements come sopra.
 3. Avvia con `scripts\start_windows.bat`. Apri http://127.0.0.1:8082.
 
-Limiti su Windows: niente systemd (servizio solo Linux); per l'accesso
-da telefono, Tailscale Serve funziona anche su Windows con lo stesso
-comando della sezione 3. La modalità **Foto** (TRELLIS.2) su Windows
-gira sotto **WSL2**: TRELLIS.2 non supporta Windows nativo a monte.
+Limiti su Windows: niente systemd (il servizio permanente è solo
+Linux); per l'accesso da telefono si usa l'app Tailscale per Windows
+(passo non verificato dagli autori). La modalità **Foto** (TRELLIS.2)
+su Windows gira sotto **WSL2**: TRELLIS.2 non supporta Windows nativo
+a monte. Stato completo per piattaforma nella tabella a inizio README.
 
 ### 3. Esposizione HTTPS in tailnet (opzionale)
 
@@ -199,7 +210,7 @@ source/backend/    server.py (HTTP stdlib) + blender_op.py (job bpy)
 source/frontend/   index.html — UI completa (three.js via importmap)
 examples/          osprey.blend — scena demo tracciata
 doc/               STRUCTURE.md, FUNCTION_MATRIX.md (matrice definitiva)
-scripts/           check.sh (test + gitleaks), install_service.sh
+scripts/           check.sh (test + gitleaks), install_service.sh, start_windows.bat
 release/           unit systemd (template) + nota Tailscale Serve
 tests/             smoke test ed e2e headless
 data/              runtime: scene utente, working.blend, job foto (gitignored)
@@ -225,6 +236,12 @@ bash scripts/check.sh
 Esegue la suite di smoke test contro il servizio attivo, i test e2e
 headless in `tests/` e lo scan `gitleaks` su working tree e storia.
 Esito atteso: `CHECK OK`.
+
+Su Windows (solo i test Python puri, senza gli script `.sh`):
+
+```bat
+python -m unittest discover -s tests
+```
 
 Il viewport e i gesti (browser reale, CDP):
 
