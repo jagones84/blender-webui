@@ -27,7 +27,10 @@ _REPO_ROOT = os.environ.get(
     "WEBUI_ROOT",
     os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")),
 )
-_DEFAULT_CONFIG = os.path.join(_REPO_ROOT, "config", "mcp_bridge.yaml")
+_DEFAULT_CONFIG = os.environ.get(
+    "BLENDER_WEBUI_MCP_CONFIG",
+    os.path.join(_REPO_ROOT, "config", "mcp_bridge.yaml"),
+)
 
 
 def _load_config(path):

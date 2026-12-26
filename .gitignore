@@ -24,6 +24,10 @@ venv/
 *.log
 *.tmp
 
+# Local MCP bridge config (real one lives outside the repo, see
+# config/mcp_bridge.example.yaml) - never commit
+/config/mcp_bridge.yaml
+
 # Secrets / local environment - never commit
 .env
 .env.*

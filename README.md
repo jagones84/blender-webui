@@ -118,6 +118,23 @@ Variabili d'ambiente: `WEBUI_ROOT` (root del repo, default: la directory
 del backend), `WEBUI_PORT` (default 8082), `BLENDER_BIN` (eseguibile
 Blender usato per i job bpy e i render).
 
+### 2b. Foto → modello 3D (opzionale)
+
+La modalità Foto usa **TRELLIS.2** (clone separato, fuori da questo repo) e
+un token Hugging Face in sola lettura per l'encoder DINOv3 (repo gated):
+
+```sh
+mkdir -p ~/.blender-webui
+printf 'HF_TOKEN=%s\n' '<il-tuo-token>' > ~/.blender-webui/.env
+chmod 600 ~/.blender-webui/.env
+```
+
+Il file `.env` vive **fuori dalla cartella del repo** e non va mai committato.
+Il worker foto è un servizio utente separato (`blender-webui-trellis.service`):
+il suo `EnvironmentFile` punta a `~/.blender-webui/.env` e il suo interprete è
+il venv dell'installazione TRELLIS.2. Senza il token il servizio parte ma la
+generazione fallisce con 401 sul download dell'encoder.
+
 ### 3. Esposizione HTTPS in tailnet (opzionale)
 
 Con Tailscale Serve (solo tailnet, niente Funnel pubblico):
