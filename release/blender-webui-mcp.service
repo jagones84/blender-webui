@@ -1,0 +1,16 @@
+[Unit]
+Description=Blender Web UI - official Blender Lab MCP bridge (shadow scene, loopback 127.0.0.1:9876)
+After=network-online.target blender-webui.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WEBUI_ROOT__
+ExecStart=/usr/bin/python3 __WEBUI_ROOT__/source/backend/mcp_bridge.py
+Environment=WEBUI_ROOT=__WEBUI_ROOT__
+Environment=BLENDER_WEBUI_MCP_CONFIG=%h/.blender-webui/mcp_bridge.yaml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+# Blender Web UI - Python dependencies
+#
+# The web backend (source/backend/server.py) is pure standard library:
+# no packages needed for the base app.
+# This file covers the optional components:
+PyYAML>=6.0    # MCP bridge (source/backend/mcp_bridge.py)
+Pillow>=10.0   # photo preprocessing helpers and the test suite
+#
+# The photo worker (source/backend/trellis_photo_worker.py) does NOT use
+# this environment: it runs inside the TRELLIS.2 virtualenv, where torch,
+# numpy and the trellis2 package come from the TRELLIS.2 installation
+# itself (see its own setup instructions).

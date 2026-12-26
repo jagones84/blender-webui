@@ -1,0 +1,27 @@
+[Unit]
+Description=Blender Web UI - TRELLIS.2 photo->model worker (photo_jobs queue, one GPU job at a time)
+After=network-online.target blender-webui.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WEBUI_ROOT__
+ExecStart=__TRELLIS_PYTHON__ __WEBUI_ROOT__/source/backend/trellis_photo_worker.py
+Environment=WEBUI_ROOT=__WEBUI_ROOT__
+Environment=BLENDER_BIN=__BLENDER_BIN__
+Environment=ATTN_BACKEND=sdpa
+Environment=SPARSE_ATTN_BACKEND=sdpa
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+# Optional: TRELLIS.2 Turbo weights (Voyager, MIT) - see README, Foto section.
+#Environment=WEBUI_TRELLIS_MODEL_ID=/path/to/TRELLIS.2-Turbo
+#Environment=WEBUI_TRELLIS_TURBO=1
+# HF read token: the pipeline image encoder facebook/dinov3-vitl16-pretrain-lvd1689m
+# is a gated repo (401 without it). The secret lives in ~/.blender-webui/.env
+# (outside the repo folder, mode 600, HF_TOKEN=...). The "-" prefix keeps the
+# service startable if the file is missing (the model load then fails 401).
+EnvironmentFile=-%h/.blender-webui/.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

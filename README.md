@@ -76,18 +76,27 @@ Dettagli e motivi voce per voce nella matrice.
 - Linux (sviluppato su DGX Spark, Ubuntu ARM64; ok anche x86_64).
 - **Blender 5.x** installato localmente (binario `blender` headless-capace).
   Su ARM64 serve la build Linux ARM64 di Blender.
-- **Python 3** (solo stdlib) per il backend.
+- **Python 3** per il backend (solo stdlib per la Web UI base; componenti opzionali e test usano `requirements.txt`, vedi sotto).
 - three.js è caricato da CDN (importmap) nel browser: serve connettività
   verso la CDN al primo caricamento, oppure una copia locale degli asset.
 - Opzionale: **Tailscale** per esporre la UI in HTTPS solo dentro la tua
   tailnet.
 - Opzionale: `gitleaks` per lo scan dei segreti in `scripts/check.sh`.
+- Opzionale, per la modalità Foto: un'installazione **TRELLIS.2** funzionante (il worker gira nel suo venv) e un token Hugging Face in sola lettura per l'encoder DINOv3 (repo gated).
 
 ## Installazione da zero
 
 ```sh
 git clone https://github.com/jagones84/blender-webui.git
 cd blender-webui
+```
+
+Ambiente Python (componenti opzionali e test; la Web UI base è solo stdlib):
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt        # runtime componenti opzionali
+.venv/bin/pip install -r requirements-dev.txt    # in più: suite di test
 ```
 
 ### 1. Servizio systemd (utente) — via consigliata
@@ -134,6 +143,14 @@ Il worker foto è un servizio utente separato (`blender-webui-trellis.service`):
 il suo `EnvironmentFile` punta a `~/.blender-webui/.env` e il suo interprete è
 il venv dell'installazione TRELLIS.2. Senza il token il servizio parte ma la
 generazione fallisce con 401 sul download dell'encoder.
+
+I template dei servizi opzionali sono in `release/`:
+`blender-webui-trellis.service` (worker foto) e `blender-webui-mcp.service`
+(bridge MCP). Si installano come l'unit principale, sostituendo i segnaposto
+`__WEBUI_ROOT__`, `__TRELLIS_PYTHON__` (il python del venv TRELLIS.2) e
+`__BLENDER_BIN__` con i percorsi reali della propria macchina. La config del
+bridge si copia da `config/mcp_bridge.example.yaml` in
+`~/.blender-webui/mcp_bridge.yaml` (fuori dal repo).
 
 ### 3. Esposizione HTTPS in tailnet (opzionale)
 
