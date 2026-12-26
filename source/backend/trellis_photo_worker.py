@@ -78,7 +78,7 @@ BLENDER = os.environ.get(
         "~/opt/blender-5.3.0-linux-arm64-preview-build-1/blender"))
 RENDER_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "trellis_render.py")
-MODEL_ID = "microsoft/TRELLIS.2-4B"
+MODEL_ID = os.environ.get("WEBUI_TRELLIS_MODEL_ID", "microsoft/TRELLIS.2-4B")
 # The trellis2 package is not pip-installed: it runs from its repo
 # checkout (official setup.sh only installs deps + extensions).
 TRELLIS2_HOME = os.environ.get(
@@ -108,6 +108,14 @@ PIPELINE_TYPE = os.environ.get("WEBUI_TRELLIS_PIPELINE_TYPE", "1536_cascade")
 SCORE_PIPELINE_TYPE = os.environ.get(
     "WEBUI_TRELLIS_SCORE_PIPELINE_TYPE", "512")
 STEPS = int(os.environ.get("WEBUI_TRELLIS_STEPS", "12"))
+# TRELLIS.2 Turbo (Voyager, MIT): distilled SHAPE stages only - 4 steps,
+# CFG 1.0. Sparse structure and texture flows stay stock (Voyager card:
+# distilling them lost quality). Env-gated: TURBO off = stock behaviour,
+# rollback is removing the two env vars from the unit. The multiview
+# sampler has no guidance term, so it only follows SHAPE_STEPS.
+TURBO = os.environ.get("WEBUI_TRELLIS_TURBO", "0") == "1"
+SHAPE_STEPS = 4 if TURBO else STEPS
+SHAPE_GUIDANCE = 1.0 if TURBO else None
 REMESH = os.environ.get("WEBUI_TRELLIS_REMESH", "0") == "1"
 DECIMATION_TARGET = int(
     os.environ.get("WEBUI_TRELLIS_DECIMATION_TARGET", "1500000"))
@@ -486,12 +494,15 @@ def _run_pipeline(image, pipeline_type):
     pipeline_type and the configured sampler steps; the pipeline frames the
     image itself (preprocess_image) inside run()."""
     pipeline = get_pipeline()
-    params = {"steps": STEPS}
+    structure_params = {"steps": STEPS}
+    shape_params = {"steps": SHAPE_STEPS}
+    if SHAPE_GUIDANCE is not None:
+        shape_params["guidance_strength"] = SHAPE_GUIDANCE
     return pipeline.run(
         image,
         pipeline_type=pipeline_type,
-        sparse_structure_sampler_params=params,
-        shape_slat_sampler_params=params)[0]
+        sparse_structure_sampler_params=structure_params,
+        shape_slat_sampler_params=shape_params)[0]
 
 
 def run_trellis(image, glb_path):
@@ -803,7 +814,7 @@ def process_job(jdir):
                     get_pipeline(), imgs,
                     pipeline_type=MULTIVIEW_PIPELINE_TYPE,
                     front_axis=MULTIVIEW_FRONT_AXIS,
-                    blend_temperature=MULTIVIEW_BLEND_TEMPERATURE, steps=STEPS,
+                    blend_temperature=MULTIVIEW_BLEND_TEMPERATURE, steps=SHAPE_STEPS,
                     preprocess=MULTIVIEW_PREPROCESS,
                     pad_frac=MULTIVIEW_PAD_FRAC)
                 info = _export_mesh_glb(mesh, glb_path)
