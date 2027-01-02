@@ -622,6 +622,22 @@ def _free_gpu():
     torch.cuda.empty_cache()
 
 
+def _drop_pipeline():
+    """Release the cached TRELLIS pipeline before the Blender render
+    subprocess. The render is a second GPU consumer launched at the
+    job's memory peak; with the pipeline still resident, its Cycles
+    CUDA context allocation can fail (job 20270102-113442-869561:
+    'Failed to retain CUDA context (Out of memory)' AFTER the model
+    was generated and the .blend saved). The next job reloads the
+    pipeline; correctness beats the reload cost."""
+    global _PIPELINE
+    if _PIPELINE is not None:
+        del _PIPELINE
+        _PIPELINE = None
+    _free_gpu()
+    log("pipeline dropped before render step; RSS %.1f GB" % _rss_gb())
+
+
 # Canonical slots the multi-view blend knows, in the order chosen views fill
 # them (front/back and right/left are opposite pairs).
 _ASSIGN_SLOTS = ("front", "right", "back", "left")
@@ -839,14 +855,30 @@ def process_job(jdir):
         log("job %s: accounting sent=%d used=%d discarded=%d"
             % (jid, len(submitted), n_used, len(view_accounting) - n_used))
         _check_cancelled(jdir)
-        run_blender(glb_path, blend_path, render_path)
-        log("job %s: RSS with pipeline %.1f GB" % (jid, _rss_gb()))
+        _drop_pipeline()
+        render_error = None
+        try:
+            run_blender(glb_path, blend_path, render_path)
+        except RuntimeError as exc:
+            # The model is the product; the .blend copy and the preview
+            # render are accessories of the published GLB. A failure here
+            # (e.g. Cycles CUDA OOM under memory pressure) completes the
+            # job as done with the failure recorded, never "failed".
+            if not os.path.isfile(glb_path):
+                raise
+            render_error = str(exc)[:400]
+            log("job %s: blender step failed after GLB publish; job "
+                "completes without render: %s" % (jid, render_error))
+        log("job %s: RSS after render step %.1f GB" % (jid, _rss_gb()))
         job.pop("error", None)
         job.update({
             "status": "done",
             "scene": "user/" + stem + ".glb",
-            "blend": "user/" + stem + ".blend",
-            "render": "data/photo_jobs/%s/render.png" % jid,
+            "blend": ("user/" + stem + ".blend"
+                      if os.path.isfile(blend_path) else None),
+            "render": ("data/photo_jobs/%s/render.png" % jid
+                       if os.path.isfile(render_path) else None),
+            "render_error": render_error,
             "source_photo": selected,
             "source_photos": submitted,
             "views_used": views_used,
