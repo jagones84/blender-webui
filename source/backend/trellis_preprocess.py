@@ -31,7 +31,7 @@ _SESSIONS = {}
 # when its smallest channel is above BOTH Tv (mean+nu*std) and CLIP, so a
 # light/white object is not flagged whole (measured on the LEGO set: without
 # the clip the body is corrected and its diffuse white darkens).
-SPECULAR = os.environ.get("WEBUI_PREP_SPECULAR", "shen")  # shen|off
+SPECULAR = os.environ.get("WEBUI_PREP_SPECULAR", "shen")  # shen|force|off
 SPEC_NU = float(os.environ.get("WEBUI_PREP_SPECULAR_NU", "0.5"))
 SPEC_CLIP = float(os.environ.get("WEBUI_PREP_SPECULAR_CLIP", "0.80"))
 SPEC_MIN_FRAC = float(os.environ.get("WEBUI_PREP_SPECULAR_MIN_FRAC", "0.002"))
@@ -244,8 +244,15 @@ def preprocess_job(jdir, names, log=print):
                                       "reason": info["error"]})
             continue
         info["steps"]["cutout"] = {"alpha_frac": round(_alpha_fraction(cut[name]), 4)}
-        if SPECULAR == "shen":
-            cut[name], s = reduce_specular(cut[name])
+        if SPECULAR in ("shen", "force"):
+            # "force" (John, 2027-01-02) drops only the minimum-highlight
+            # gate: any detected highlight region is treated. It does NOT
+            # remove broad coloured reflections on glossy paint (tree/sky
+            # mirrored on a black car): for the dichromatic model those are
+            # surface colour, not highlight — no step here can remove them.
+            cut[name], s = reduce_specular(
+                cut[name],
+                min_frac=0.0 if SPECULAR == "force" else SPEC_MIN_FRAC)
             info["steps"]["specular"] = s
             if not s.get("applied"):
                 report["skipped"].append({"step": "specular", "photo": name,
