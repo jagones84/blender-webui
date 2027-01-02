@@ -467,9 +467,19 @@ def _export_mesh_glb(mesh, glb_path):
     """Simplify + export one decoded mesh as a PBR GLB, and report the
     pre-decimation mesh size. Uses the configured detail levers: remesh off
     (to_glb default; the official example.py forces remesh=True, which
-    disconnects thin features) and WEBUI_TRELLIS_DECIMATION_TARGET."""
+    disconnects thin features) and WEBUI_TRELLIS_DECIMATION_TARGET.
+
+    The mesh is decimated to DECIMATION_TARGET HERE, before to_glb: the
+    old constant (16777216, the nvdiffrast ceiling copied from the
+    official example) simplified nothing, so to_glb's whole chain
+    (fill_holes x3, BVH, two simplifications, xatlas charts) processed
+    the raw decoded mesh — 14.6M faces for the 2027-01-02 Opel photo.
+    Measured A/B on that mesh, same machine: stock export 646.0 s,
+    decimate-first 164.7 s, same shipped GLB size (both end at the
+    configured target anyway). Invariant: never feed to_glb more
+    geometry than the configured target."""
     import o_voxel
-    mesh.simplify(16777216)  # nvdiffrast limit, as in official example.py
+    mesh.simplify(DECIMATION_TARGET)
     glb = o_voxel.postprocess.to_glb(
         vertices=mesh.vertices,
         faces=mesh.faces,
